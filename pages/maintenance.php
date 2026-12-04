@@ -3,6 +3,7 @@ require_once __DIR__ . '/../config/app.php';
 require_login();
 require_access('maintenance');
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../config/notifications.php';
 
 $flash = take_flash();
 $csrfToken = csrf_token();
@@ -31,6 +32,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $statement = $conn->prepare('INSERT INTO tbl_maintenance (inventory_id, maintenance_type, due_date) VALUES (?, ?, ?)');
       $statement->bind_param('iss', $inventoryId, $type, $dueDate);
       $statement->execute();
+      $assetRow = $conn->prepare('SELECT asset_name FROM tbl_inventory WHERE id = ?');
+      $assetRow->bind_param('i', $inventoryId);
+      $assetRow->execute();
+      $assetName = $assetRow->get_result()->fetch_assoc()['asset_name'] ?? 'An asset';
+      notify_role($conn, 'maintenance_personnel', 'Maintenance scheduled', "$assetName ($type) is due for maintenance on " . date('M j, Y', strtotime($dueDate)) . '.', 'pages/maintenance.php', 'bi-tools', (int) $_SESSION['user_id']);
       set_flash('Maintenance schedule added.');
     } elseif ($action === 'pull_out' && $id) {
       $conn->begin_transaction();
@@ -107,7 +113,7 @@ $assets = $conn->query("SELECT id, asset_name, location FROM tbl_inventory WHERE
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
 
-  <title>Inventory / Asset List - NiceAdmin Template</title>
+  <title>Maintenance - PMQTS</title>
   <meta content="" name="description">
   <meta content="" name="keywords">
 

@@ -26,7 +26,7 @@ if ($search !== '') {
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
-  <title>Item Stock - NiceAdmin Template</title>
+  <title>Item Stock - PMQTS</title>
   <link href="assets/img/favicon.png" rel="icon">
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,500,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
@@ -87,7 +87,7 @@ include __DIR__ . '/../includes/navbar.php';
             <?php
               $available = (int) $item['available'];
               $cat = strtolower($item['category'] ?? '');
-              $icon = $cat === 'furniture' ? 'bi-lamp' : ($cat === 'fixture' || $cat === 'fixtures' ? 'bi-lightbulb' : ($cat === 'equipment' ? 'bi-pc-display' : 'bi-box-seam'));
+              $icon = $cat === 'furniture' ? 'bi-bookshelf' : ($cat === 'fixture' || $cat === 'fixtures' ? 'bi-lightbulb' : ($cat === 'equipment' ? 'bi-tools' : 'bi-box-seam'));
               $level = $available <= 0 ? 'danger' : ($available <= 3 ? 'warning' : 'success');
               $label = $available <= 0 ? 'Out of stock' : ($available <= 3 ? 'Low stock' : 'In stock');
             ?>

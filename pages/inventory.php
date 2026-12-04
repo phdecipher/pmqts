@@ -3,6 +3,7 @@ require_once __DIR__ . '/../config/app.php';
 require_login();
 require_access('inventory');
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../config/notifications.php';
 
 $flash = take_flash();
 $csrfToken = csrf_token();
@@ -18,17 +19,19 @@ function location_label(array $row): string
 }
 
 // Makes sure an asset marked Under Maintenance has an open record on the Maintenance page.
-function ensure_open_maintenance(mysqli $conn, int $inventoryId): void
+// Returns true if a new maintenance record was created (i.e. one didn't already exist).
+function ensure_open_maintenance(mysqli $conn, int $inventoryId): bool
 {
   $check = $conn->prepare("SELECT id FROM tbl_maintenance WHERE inventory_id = ? AND status IN ('Scheduled', 'Pulled Out') LIMIT 1");
   $check->bind_param('i', $inventoryId);
   $check->execute();
   if ($check->get_result()->fetch_assoc()) {
-    return;
+    return false;
   }
   $insert = $conn->prepare("INSERT INTO tbl_maintenance (inventory_id, maintenance_type, due_date) VALUES (?, 'Repair / Maintenance', CURDATE())");
   $insert->bind_param('i', $inventoryId);
   $insert->execute();
+  return true;
 }
 
 // Closes the open custody record (if held by someone else) and opens one for the user.
@@ -162,7 +165,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
       }
       if ($status === 'Under Maintenance') {
-        ensure_open_maintenance($conn, $action === 'update' && $id ? (int) $id : $inventoryId);
+        if (ensure_open_maintenance($conn, $action === 'update' && $id ? (int) $id : $inventoryId)) {
+          notify_role($conn, 'maintenance_personnel', 'Maintenance needed', "$assetName was marked Under Maintenance and needs attention.", 'pages/maintenance.php', 'bi-tools', $userId);
+        }
       } elseif ($previousStatus === 'Under Maintenance' && $id) {
         $close = $conn->prepare("UPDATE tbl_maintenance SET status = 'Completed', completed_at = NOW(), notes = COALESCE(notes, 'Closed from Inventory status change.') WHERE inventory_id = ? AND status IN ('Scheduled', 'Pulled Out')");
         $close->bind_param('i', $id);
@@ -221,7 +226,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
 
-  <title>Inventory / Asset List - NiceAdmin Template</title>
+  <title>Inventory - PMQTS</title>
   <meta content="" name="description">
   <meta content="" name="keywords">
 
@@ -246,6 +251,29 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
   <link href="assets/css/style.css" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <script src="assets/js/responsive.js" defer></script>
+  <style>
+    .asset-actions { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: auto; padding-top: .75rem; border-top: 1px solid var(--bs-border-color); }
+    .asset-action-tools { display: flex; align-items: center; gap: .25rem; margin-left: auto; }
+    .asset-action { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-width: 34px; height: 34px; padding: 0 .5rem; border: 0; border-radius: .6rem; background: transparent; color: #5b6b7f; font-size: 1rem; line-height: 1; transition: background-color .15s, color .15s; }
+    .asset-action:hover, .asset-action:focus-visible { background: #eef2f7; color: #012970; }
+    .asset-action-buy { background: #e8f6ee; color: #198754; font-size: .85rem; font-weight: 600; padding: 0 .8rem; }
+    .asset-action-buy:hover, .asset-action-buy:focus-visible { background: #d3eddf; color: #146c43; }
+    .asset-action-delete { color: #dc3545; }
+    .asset-action-delete:hover, .asset-action-delete:focus-visible { background: #fdecee; color: #b02a37; }
+    .hist-head-icon { width: 44px; height: 44px; flex: 0 0 44px; display: grid; place-items: center; border-radius: 50%; background: #eaf2ff; color: #4154f1; font-size: 1.25rem; }
+    .hist-tag { padding: .05rem .45rem; border-radius: 999px; background: #eaf2ff; color: #4154f1; font-family: monospace; font-size: .72rem; font-weight: 600; }
+    .hist-list { position: relative; display: flex; flex-direction: column; gap: .6rem; }
+    .hist-card { display: flex; gap: .75rem; align-items: center; padding: .7rem; border: 1px solid #e3e6ea; border-radius: .7rem; background: #fff; }
+    .hist-card.is-current { border-color: #b7e1c8; background: #f4fbf7; }
+    .hist-avatar { width: 40px; height: 40px; flex: 0 0 40px; display: grid; place-items: center; border-radius: 50%; background: #f1f3f7; color: #6c757d; font-size: 1.1rem; }
+    .hist-card.is-current .hist-avatar { background: #198754; color: #fff; }
+    .hist-info { min-width: 0; flex: 1 1 auto; }
+    .hist-name { color: #012970; font-weight: 600; line-height: 1.25; }
+    .hist-badge { margin-left: .5rem; padding: .1rem .5rem; border-radius: 999px; background: #d3eddf; color: #146c43; font-size: .68rem; font-weight: 700; vertical-align: middle; }
+    .hist-dates, .hist-span { color: #6c757d; font-size: .78rem; }
+    .hist-dates i { margin-right: .35rem; }
+    .hist-empty { padding: 1.25rem; border: 1px dashed #d5dae3; border-radius: .7rem; color: #adb5bd; text-align: center; }
+  </style>
 
   <!-- CSS FIX: Pinahigpit na Grid Lines / Harang sa bawat cell -->
   <style>
@@ -270,15 +298,40 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
       background-color: #f6f9ff;
       border-bottom: 2px solid #bcd0f7 !important;
     }
+    #printRoot { display: none; }
     @media print {
-      body * { visibility: hidden !important; }
-      #qrLabel, #qrLabel * { visibility: visible !important; }
-      #qrModal { position: absolute !important; left: 0; top: 0; overflow: visible !important; }
-      #qrModal .modal-dialog { margin: 0 !important; transform: none !important; max-width: none; }
-      #qrModal .modal-content { border: 0; box-shadow: none; }
-      #qrLabel { position: absolute; left: 0; top: 0; width: 100%; max-width: none !important; border: 0 !important; }
       @page { margin: 10mm; }
+      body.print-label > *:not(#printRoot), body.print-sheet > *:not(#printRoot) { display: none !important; }
+      body.print-label #printRoot, body.print-sheet #printRoot { display: block !important; }
+      #printRoot .qr-sticker { box-shadow: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
+    .qr-head-icon { width: 44px; height: 44px; flex: 0 0 44px; display: grid; place-items: center; border-radius: 50%; background: #eaf2ff; color: #4154f1; font-size: 1.25rem; }
+    .qr-sticker { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: .75rem; border: 1.5px dashed #b9c9f5; border-radius: .9rem; background: #fff; text-align: center; break-inside: avoid; }
+    .qr-sticker-brand { color: #4154f1; font-size: .6rem; font-weight: 700; letter-spacing: .14em; }
+    .qr-sticker img, .qr-sticker canvas { display: block; width: 100%; height: auto; max-width: 100%; }
+    .qr-sticker-qr { width: 100%; }
+    .qr-sticker-name { width: 100%; overflow: hidden; color: #012970; font-size: .85rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+    .qr-sticker-tag { color: #4154f1; font-family: monospace; font-size: .75rem; font-weight: 700; }
+    .qr-sticker-meta { width: 100%; overflow: hidden; color: #6c757d; font-size: .65rem; text-overflow: ellipsis; white-space: nowrap; }
+    .qr-sheet { display: grid; grid-template-columns: repeat(auto-fill, var(--sticker-w, 50mm)); gap: 4mm; justify-content: start; }
+    .qr-sheet .qr-sticker { width: var(--sticker-w, 50mm); }
+    #qrLabel { width: 260px; margin: 0 auto; }
+    .asset-select { position: absolute; top: .6rem; right: .6rem; z-index: 2; display: none; width: 26px; height: 26px; margin: 0; cursor: pointer; }
+    .asset-select input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+    .asset-select span { display: grid; place-items: center; width: 100%; height: 100%; border: 2px solid #b9c9f5; border-radius: .45rem; background: #fff; color: transparent; font-size: .95rem; transition: all .15s; }
+    .asset-select input:checked + span { border-color: #4154f1; background: #4154f1; color: #fff; }
+    .asset-select input:focus-visible + span { box-shadow: 0 0 0 .2rem rgba(65,84,241,.25); }
+    #assetGrid.is-selecting .asset-select { display: block; }
+    #assetGrid.is-selecting .asset-tile .card { cursor: pointer; }
+    #assetGrid.is-selecting .asset-tile.is-selected .card { border-color: #4154f1 !important; box-shadow: 0 0 0 2px rgba(65,84,241,.25); }
+    #assetGrid.is-selecting .asset-actions { pointer-events: none; opacity: .35; }
+    .selection-bar { position: fixed; left: 50%; bottom: 1.25rem; z-index: 1040; display: none; align-items: center; gap: .75rem; padding: .6rem .75rem .6rem 1rem; border: 1px solid #e3e6ea; border-radius: 999px; background: #fff; box-shadow: 0 8px 28px rgba(1,41,112,.18); transform: translateX(-50%); max-width: calc(100vw - 1.5rem); flex-wrap: wrap; justify-content: center; }
+    .selection-bar.is-open { display: flex; }
+    .selection-count { color: #012970; font-weight: 700; white-space: nowrap; }
+    .selection-link { padding: 0; border: 0; background: none; color: #4154f1; font-size: .85rem; font-weight: 600; }
+    .selection-link:hover { text-decoration: underline; }
+    .sticker-options { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; padding: .7rem .85rem; border: 1px solid #e3e6ea; border-radius: .7rem; background: #f6f9ff; }
+    .sticker-preview { max-height: 46vh; margin-top: 1rem; padding: .25rem; overflow: auto; }
   </style>
 </head>
 
@@ -361,6 +414,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                   <option value="">All statuses</option>
                   <?php foreach ($assetStatuses as $st): ?><option><?= h($st) ?></option><?php endforeach; ?>
                 </select>
+                <button type="button" class="btn btn-sm btn-outline-primary" id="selectMode"><i class="bi bi-qr-code me-1"></i>Select for QR</button>
                 <span class="small text-muted text-nowrap"><span id="assetCount"><?= count($assetRows) ?></span> asset(s)</span>
               </div>
             </div>
@@ -371,11 +425,11 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
               <?php foreach ($assetRows as $asset): ?>
                 <?php
                   $statusClass = $asset['status'] === 'Active' ? 'success' : ($asset['status'] === 'Retired' ? 'secondary' : 'warning text-dark');
-                  $cat = strtolower($asset['category'] ?? '');
-                  $icon = $cat === 'furniture' ? 'bi-lamp' : ($cat === 'fixture' || $cat === 'fixtures' ? 'bi-lightbulb' : ($cat === 'equipment' ? 'bi-pc-display' : 'bi-box-seam'));
+                  $icon = ['furniture' => 'bi-bookshelf', 'fixtures' => 'bi-lightbulb', 'equipment' => 'bi-tools'][strtolower($asset['category'] ?? '')] ?? 'bi-box-seam';
                 ?>
                 <div class="col-12 col-md-6 col-xxl-4 asset-tile" data-cat="<?= h($asset['category']) ?>" data-status="<?= h($asset['status']) ?>" data-qty="<?= $asset['is_countable'] ? (int) $asset['quantity'] : '' ?>" data-stock="<?= $asset['is_countable'] ? ((int) $asset['quantity'] <= 0 ? 'out' : ((int) $asset['quantity'] <= 3 ? 'low' : 'in')) : '' ?>">
                   <div class="card h-100 mb-0 border <?= $asset['status'] === 'Retired' ? 'opacity-75' : '' ?>">
+                    <label class="asset-select" title="Select for QR sticker"><input type="checkbox" class="asset-select-input" aria-label="Select <?= h($asset['asset_name']) ?>"><span><i class="bi bi-check-lg"></i></span></label>
                     <div class="card-body p-4 d-flex flex-column">
                       <div class="d-flex gap-3 mb-3">
                         <div class="rounded bg-light text-secondary d-flex align-items-center justify-content-center flex-shrink-0" style="width:76px;height:76px"><i class="bi <?= $icon ?>" style="font-size:2.2rem"></i></div>
@@ -437,10 +491,14 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                           </div>
                         </div>
                       </div>
-                      <div class="d-flex gap-2 mt-auto pt-2 border-top align-items-center justify-content-end">
-                        <button type="button" class="btn btn-outline-info btn-sm history-button" title="Custodian history" data-id="<?= (int) $asset['id'] ?>" data-tag="<?= h($asset['asset_tag']) ?>" data-bs-toggle="modal" data-bs-target="#historyModal"><i class="bi bi-clock-history"></i></button>
-                        <button type="button" class="btn btn-outline-primary btn-sm qr-button" title="QR label" data-token="<?= h($asset['qr_token']) ?>" data-tag="<?= h($asset['asset_tag']) ?>" data-name="<?= h($asset['asset_name']) ?>" data-category="<?= h($asset['category']) ?>" data-location="<?= h($asset['location']) ?>" data-status="<?= h($asset['status']) ?>" data-bs-toggle="modal" data-bs-target="#qrModal"><i class="bi bi-qr-code"></i></button>
-                        <button type="button" class="btn btn-outline-secondary btn-sm edit-asset-button" title="Edit"
+                      <div class="asset-actions">
+                        <?php if ($asset['status'] !== 'Retired' && can_access('procurement')): ?>
+                          <button type="button" class="asset-action asset-action-buy request-purchase-button" title="Request purchase" aria-label="Request purchase for <?= h($asset['asset_name']) ?>" data-name="<?= h($asset['asset_name']) ?>" data-bs-toggle="modal" data-bs-target="#purchaseModal"><i class="bi bi-cart-plus"></i><span>Buy</span></button>
+                        <?php endif; ?>
+                        <div class="asset-action-tools">
+                        <button type="button" class="asset-action history-button" title="Custodian history" data-id="<?= (int) $asset['id'] ?>" data-tag="<?= h($asset['asset_tag']) ?>" data-name="<?= h($asset['asset_name']) ?>" data-bs-toggle="modal" data-bs-target="#historyModal"><i class="bi bi-clock-history"></i></button>
+                        <button type="button" class="asset-action qr-button" title="QR label" data-token="<?= h($asset['qr_token']) ?>" data-tag="<?= h($asset['asset_tag']) ?>" data-name="<?= h($asset['asset_name']) ?>" data-category="<?= h($asset['category']) ?>" data-location="<?= h($asset['location']) ?>" data-status="<?= h($asset['status']) ?>" data-bs-toggle="modal" data-bs-target="#qrModal"><i class="bi bi-qr-code"></i></button>
+                        <button type="button" class="asset-action edit-asset-button" title="Edit"
                           data-id="<?= (int) $asset['id'] ?>" data-tag="<?= h($asset['asset_tag']) ?>"
                           data-name="<?= h($asset['asset_name']) ?>" data-category="<?= h($asset['category']) ?>"
                           data-acquired="<?= h($asset['date_acquired'] ?? '') ?>" data-cost="<?= h($asset['acquisition_cost'] ?? '') ?>"
@@ -448,11 +506,12 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                           data-location-id="<?= (int) $asset['location_id'] ?>" data-status="<?= h($asset['status']) ?>"
                           data-disposal="<?= h($asset['disposal_method'] ?? '') ?>" data-custodian="<?= h($asset['custodian'] ?? '') ?>" data-custodian-id="<?= (int) $asset['custodian_id'] ?: '' ?>" data-approver-id="<?= (int) $asset['approver_id'] ?: '' ?>"
                           data-bs-toggle="modal" data-bs-target="#assetModal"><i class="bi bi-pencil-square"></i></button>
-                        <form method="post" onsubmit="return confirm('Delete this asset and its schedules?');">
+                        <form method="post" class="m-0" data-dialog-title="Delete this asset?" data-dialog-message="<?= h($asset['asset_name']) ?> and its schedules will be permanently removed." data-dialog-icon="bi-trash3 text-danger" data-dialog-confirm="Delete" data-dialog-style="btn-danger">
                           <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
                           <input type="hidden" name="id" value="<?= (int) $asset['id'] ?>">
-                          <button class="btn btn-outline-danger btn-sm" name="action" value="delete" title="Delete"><i class="bi bi-trash"></i></button>
+                          <button class="asset-action asset-action-delete" name="action" value="delete" title="Delete"><i class="bi bi-trash"></i></button>
                         </form>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -553,34 +612,100 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
       <div class="modal fade" id="qrModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
           <div class="modal-content">
-            <div class="modal-header"><h5 class="modal-title"><i class="bi bi-qr-code me-2"></i>QR Label</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
-            <div class="modal-body">
-              <div id="qrLabel" class="border rounded-4 p-4 text-center mx-auto" style="max-width:340px">
-                <div class="text-muted fw-bold" style="font-size:.7rem;letter-spacing:.12em">PMQTS · QUALITY TRACKING</div>
-                <div id="qrCode" class="d-flex justify-content-center align-items-center my-3" style="min-height:220px"></div>
-                <div class="h5 fw-bold mb-1" id="qrName"></div>
-                <div class="text-primary fw-bold font-monospace" id="qrTag"></div>
-                <div class="text-muted small mt-2" id="qrLocation"></div>
-                <div class="text-muted small" id="qrCategory"></div>
+            <div class="modal-header border-0 pb-0">
+              <div class="d-flex align-items-center gap-3">
+                <div class="qr-head-icon"><i class="bi bi-qr-code"></i></div>
+                <div><h5 class="modal-title mb-0">QR label</h5><div class="small text-muted">Scan to open this asset</div></div>
               </div>
-              <p class="small text-muted text-center mt-3 mb-0">Scanning opens this asset's record in PMQTS.</p>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-footer justify-content-center">
-              <button type="button" class="btn btn-primary" id="qrPrint"><i class="bi bi-printer me-1"></i> Print Label</button>
-              <button type="button" class="btn btn-outline-primary" id="qrDownload"><i class="bi bi-download me-1"></i> Download QR</button>
-              <a class="btn btn-outline-secondary" id="qrOpen" href="#" target="_blank"><i class="bi bi-box-arrow-up-right me-1"></i> View Asset</a>
+            <div class="modal-body">
+              <div id="qrLabel" class="qr-sticker">
+                <div class="qr-sticker-brand">PMQTS</div>
+                <div id="qrCode" class="qr-sticker-qr"></div>
+                <div class="qr-sticker-name" id="qrName"></div>
+                <div class="qr-sticker-tag" id="qrTag"></div>
+                <div class="qr-sticker-meta" id="qrLocation"></div>
+              </div>
+            </div>
+            <div class="modal-footer border-0 pt-0 justify-content-center">
+              <button type="button" class="btn btn-primary" id="qrPrint"><i class="bi bi-printer me-1"></i> Print</button>
+              <button type="button" class="btn btn-outline-primary" id="qrDownload"><i class="bi bi-download me-1"></i> Download</button>
+              <a class="btn btn-light border" id="qrOpen" href="#" target="_blank"><i class="bi bi-box-arrow-up-right me-1"></i> Open</a>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="modal fade" id="historyModal" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog">
+      <div class="modal fade" id="stickerModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
           <div class="modal-content">
-            <div class="modal-header"><h5 class="modal-title">Custodian history — <span id="historyTag"></span></h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
-            <div class="modal-body">
-              <table class="table table-sm"><thead><tr><th>Custodian</th><th>From</th><th>To</th></tr></thead><tbody id="historyRows"></tbody></table>
+            <div class="modal-header border-0 pb-0">
+              <div class="d-flex align-items-center gap-3">
+                <div class="qr-head-icon"><i class="bi bi-upc-scan"></i></div>
+                <div><h5 class="modal-title mb-0">QR stickers</h5><div class="small text-muted"><span id="stickerCount">0</span> selected</div></div>
+              </div>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
+            <div class="modal-body">
+              <div class="sticker-options">
+                <div class="d-flex align-items-center gap-2"><label class="form-label mb-0 fw-semibold" for="stickerSize">Size</label>
+                  <select class="form-select form-select-sm" id="stickerSize" style="width:auto"><option value="35mm">Small</option><option value="50mm" selected>Medium</option><option value="65mm">Large</option></select></div>
+                <div class="form-check mb-0"><input class="form-check-input" type="checkbox" id="stickerLocation" checked><label class="form-check-label" for="stickerLocation">Show location</label></div>
+              </div>
+              <div class="sticker-preview"><div class="qr-sheet" id="stickerSheet"></div></div>
+            </div>
+            <div class="modal-footer border-0 pt-0">
+              <span class="small text-muted me-auto"><i class="bi bi-info-circle me-1"></i>Choose “Save as PDF” in the print window.</span>
+              <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Close</button>
+              <button type="button" class="btn btn-primary" id="stickerPrint"><i class="bi bi-file-earmark-pdf me-1"></i> Print / Save PDF</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="selection-bar" id="selectionBar" role="region" aria-label="Selection">
+        <span class="selection-count"><span id="selectionCount">0</span> selected</span>
+        <button type="button" class="selection-link" id="selectAllVisible">Select all</button>
+        <button type="button" class="selection-link" id="clearSelection">Clear</button>
+        <button type="button" class="btn btn-primary btn-sm rounded-pill" id="makeStickers" disabled data-bs-toggle="modal" data-bs-target="#stickerModal"><i class="bi bi-qr-code me-1"></i> QR stickers</button>
+        <button type="button" class="btn btn-light btn-sm border rounded-pill" id="exitSelection">Done</button>
+      </div>
+
+      <div id="printRoot"></div>
+
+      <div class="modal fade" id="purchaseModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+          <div class="modal-content">
+            <form action="pages/procurement.php" method="post">
+              <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
+              <input type="hidden" name="item_selection" id="purchaseItemValue">
+              <div class="modal-header"><h5 class="modal-title"><i class="bi bi-cart-plus me-2 text-success"></i>Request purchase</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+              <div class="modal-body">
+                <div class="mb-3"><label class="form-label fw-semibold">Item</label><div class="form-control bg-light" id="purchaseItemName"></div></div>
+                <div class="row g-3">
+                  <div class="col-sm-5"><label class="form-label fw-semibold" for="purchaseQty">Quantity</label><input type="number" class="form-control" id="purchaseQty" name="quantity" min="1" max="1000000" step="1" value="1" required></div>
+                  <div class="col-sm-7"><label class="form-label fw-semibold" for="purchaseReason">Reason</label><select class="form-select" id="purchaseReason" name="source_trigger"><option value="Manual">Manual request</option><option value="Low Stock Alert">Low stock</option></select></div>
+                  <div class="col-12"><label class="form-label fw-semibold" for="purchaseEstimate">Estimated total <span class="text-muted fw-normal">(optional)</span></label><div class="input-group"><span class="input-group-text">₱</span><input type="number" class="form-control" id="purchaseEstimate" name="estimated_cost" step="0.01" min="0" max="9999999999.99" placeholder="0.00"></div></div>
+                </div>
+              </div>
+              <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button><button type="submit" name="action" value="save_request" class="btn btn-success"><i class="bi bi-plus-lg me-1"></i>Create request</button></div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal fade" id="historyModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+          <div class="modal-content">
+            <div class="modal-header border-0 pb-0">
+              <div class="d-flex align-items-center gap-3">
+                <div class="hist-head-icon"><i class="bi bi-clock-history"></i></div>
+                <div><h5 class="modal-title mb-0">Custodian history</h5><div class="small text-muted"><span id="historyName"></span> <span class="hist-tag" id="historyTag"></span></div></div>
+              </div>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body"><div class="hist-list" id="historyRows"></div></div>
           </div>
         </div>
       </div>
@@ -739,27 +864,56 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
         });
       });
 
+      const formatDate = (value) => {
+        const date = new Date(String(value).replace(' ', 'T'));
+        return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+      };
+      const spanLabel = (from, to) => {
+        const days = Math.floor(((to ? new Date(String(to).replace(' ', 'T')) : new Date()) - new Date(String(from).replace(' ', 'T'))) / 86400000);
+        if (Number.isNaN(days) || days < 0) return '';
+        if (days < 1) return 'Less than a day';
+        return days + (days === 1 ? ' day' : ' days');
+      };
+      const histEl = (tag, className, text) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
       document.querySelectorAll('.history-button').forEach((button) => {
         button.addEventListener('click', async () => {
+          $('historyName').textContent = button.dataset.name;
           $('historyTag').textContent = button.dataset.tag;
-          const body = $('historyRows');
-          body.innerHTML = '<tr><td colspan="3" class="text-muted">Loading…</td></tr>';
-          const response = await fetch(`pages/inventory.php?history=${encodeURIComponent(button.dataset.id)}`);
-          const rows = await response.json();
-          body.innerHTML = '';
-          if (!rows.length) {
-            body.innerHTML = '<tr><td colspan="3" class="text-muted">No custodian recorded.</td></tr>';
+          const list = $('historyRows');
+          list.replaceChildren(histEl('div', 'hist-empty', 'Loading…'));
+          let rows = [];
+          try {
+            const response = await fetch(`pages/inventory.php?history=${encodeURIComponent(button.dataset.id)}`);
+            rows = await response.json();
+          } catch (error) {
+            list.replaceChildren(histEl('div', 'hist-empty', 'Could not load the history.'));
             return;
           }
-          rows.forEach((r) => {
-            const tr = document.createElement('tr');
-            [r.custodian_name, r.assigned_at, r.released_at || 'Present'].forEach((text) => {
-              const td = document.createElement('td');
-              td.textContent = text;
-              tr.appendChild(td);
-            });
-            body.appendChild(tr);
-          });
+          if (!rows.length) {
+            list.replaceChildren(histEl('div', 'hist-empty', 'No custodian recorded.'));
+            return;
+          }
+          list.replaceChildren(...rows.map((r) => {
+            const current = !r.released_at;
+            const card = histEl('div', 'hist-card' + (current ? ' is-current' : ''));
+            const avatar = histEl('div', 'hist-avatar');
+            avatar.append(histEl('i', 'bi ' + (current ? 'bi-person-check-fill' : 'bi-person-fill')));
+            const info = histEl('div', 'hist-info');
+            const top = histEl('div', 'hist-name', r.custodian_name);
+            if (current) top.append(histEl('span', 'hist-badge', 'Current'));
+            const dates = histEl('div', 'hist-dates');
+            dates.append(histEl('i', 'bi bi-calendar3'), document.createTextNode(formatDate(r.assigned_at) + ' → ' + (current ? 'Present' : formatDate(r.released_at))));
+            info.append(top, dates);
+            const span = spanLabel(r.assigned_at, r.released_at);
+            if (span) info.append(histEl('div', 'hist-span', span));
+            card.append(avatar, info);
+            return card;
+          }));
         });
       });
     })();
@@ -772,27 +926,57 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
       const modal = document.getElementById('qrModal');
       const code = document.getElementById('qrCode');
       const open = document.getElementById('qrOpen');
+      const printRoot = document.getElementById('printRoot');
+      document.body.appendChild(printRoot);
       let currentTag = '';
+      const assetUrl = (token) => {
+        const url = new URL('pages/asset.php', document.baseURI);
+        url.searchParams.set('token', token);
+        return url.toString();
+      };
+      // Renders a QR off-screen and returns it as an image data URL.
+      const qrDataUrl = (text) => {
+        const holder = document.createElement('div');
+        new QRCode(holder, { text, width: 320, height: 320, colorDark: '#102a43', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
+        const canvas = holder.querySelector('canvas');
+        return canvas ? canvas.toDataURL('image/png') : (holder.querySelector('img') ? holder.querySelector('img').src : '');
+      };
+      const printNode = (mode, node) => {
+        printRoot.replaceChildren(node);
+        document.body.classList.add(mode);
+        const cleanup = () => { document.body.classList.remove(mode); printRoot.replaceChildren(); window.removeEventListener('afterprint', cleanup); };
+        window.addEventListener('afterprint', cleanup);
+        window.print();
+      };
       document.querySelectorAll('.qr-button').forEach((button) => {
         button.addEventListener('click', () => {
-          const { token, tag, name, category, location, status } = button.dataset;
+          const { token, tag, name, location, status } = button.dataset;
           currentTag = tag;
           document.getElementById('qrName').textContent = name;
+          document.getElementById('qrName').title = name;
           document.getElementById('qrTag').textContent = tag;
           document.getElementById('qrLocation').textContent = `${location} · ${status}`;
-          document.getElementById('qrCategory').textContent = category;
-          const url = new URL('pages/asset.php', document.baseURI);
-          url.searchParams.set('token', token);
-          open.href = url.toString();
+          open.href = assetUrl(token);
           code.replaceChildren();
           if (typeof QRCode === 'undefined') {
             code.innerHTML = '<span class="text-danger small">QR library could not be loaded. Check your internet connection.</span>';
             return;
           }
-          new QRCode(code, { text: url.toString(), width: 220, height: 220, colorDark: '#102a43', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.H });
+          new QRCode(code, { text: assetUrl(token), width: 320, height: 320, colorDark: '#102a43', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
         });
       });
-      document.getElementById('qrPrint').addEventListener('click', () => window.print());
+      document.getElementById('qrPrint').addEventListener('click', () => {
+        const label = document.getElementById('qrLabel').cloneNode(true);
+        label.removeAttribute('id');
+        label.querySelectorAll('canvas').forEach((canvas) => {
+          const img = document.createElement('img');
+          img.src = canvas.toDataURL('image/png');
+          canvas.replaceWith(img);
+        });
+        label.querySelectorAll('img + img').forEach((extra) => extra.remove());
+        label.style.width = '70mm';
+        printNode('print-label', label);
+      });
       document.getElementById('qrDownload').addEventListener('click', () => {
         const canvas = code.querySelector('canvas');
         const dataUrl = canvas ? canvas.toDataURL('image/png') : code.querySelector('img')?.src;
@@ -802,7 +986,91 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
         link.download = `PMQTS-${currentTag}.png`;
         link.click();
       });
+
+      // Multi-select QR stickers
+      const grid = document.getElementById('assetGrid');
+      const bar = document.getElementById('selectionBar');
+      const selectToggle = document.getElementById('selectMode');
+      const makeButton = document.getElementById('makeStickers');
+      const sheet = document.getElementById('stickerSheet');
+      const tiles = () => [...grid.querySelectorAll('.asset-tile')];
+      const selectedTiles = () => tiles().filter((tile) => tile.querySelector('.asset-select-input').checked);
+      const refreshSelection = () => {
+        const chosen = selectedTiles();
+        document.getElementById('selectionCount').textContent = chosen.length;
+        makeButton.disabled = chosen.length === 0;
+        tiles().forEach((tile) => tile.classList.toggle('is-selected', tile.querySelector('.asset-select-input').checked));
+      };
+      const setSelecting = (on) => {
+        grid.classList.toggle('is-selecting', on);
+        bar.classList.toggle('is-open', on);
+        selectToggle.classList.toggle('active', on);
+        if (!on) tiles().forEach((tile) => { tile.querySelector('.asset-select-input').checked = false; });
+        refreshSelection();
+      };
+      selectToggle.addEventListener('click', () => setSelecting(!grid.classList.contains('is-selecting')));
+      document.getElementById('exitSelection').addEventListener('click', () => setSelecting(false));
+      document.getElementById('clearSelection').addEventListener('click', () => { tiles().forEach((tile) => { tile.querySelector('.asset-select-input').checked = false; }); refreshSelection(); });
+      document.getElementById('selectAllVisible').addEventListener('click', () => { tiles().filter((tile) => !tile.hidden).forEach((tile) => { tile.querySelector('.asset-select-input').checked = true; }); refreshSelection(); });
+      grid.addEventListener('change', (event) => { if (event.target.classList.contains('asset-select-input')) refreshSelection(); });
+      grid.addEventListener('click', (event) => {
+        if (!grid.classList.contains('is-selecting') || event.target.closest('.asset-select')) return;
+        const tile = event.target.closest('.asset-tile');
+        if (!tile) return;
+        const box = tile.querySelector('.asset-select-input');
+        box.checked = !box.checked;
+        refreshSelection();
+      });
+
+      const buildSheet = () => {
+        const chosen = selectedTiles();
+        document.getElementById('stickerCount').textContent = chosen.length;
+        sheet.style.setProperty('--sticker-w', document.getElementById('stickerSize').value);
+        sheet.replaceChildren();
+        if (typeof QRCode === 'undefined') {
+          sheet.innerHTML = '<span class="text-danger small">QR library could not be loaded. Check your internet connection.</span>';
+          return;
+        }
+        const showLocation = document.getElementById('stickerLocation').checked;
+        chosen.forEach((tile) => {
+          const { token, tag, name, location } = tile.querySelector('.qr-button').dataset;
+          const sticker = document.createElement('div');
+          sticker.className = 'qr-sticker';
+          const add = (className, text) => { const node = document.createElement('div'); node.className = className; node.textContent = text; sticker.appendChild(node); return node; };
+          add('qr-sticker-brand', 'PMQTS');
+          const qr = document.createElement('div');
+          qr.className = 'qr-sticker-qr';
+          const img = document.createElement('img');
+          img.alt = `QR code for ${tag}`;
+          img.src = qrDataUrl(assetUrl(token));
+          qr.appendChild(img);
+          sticker.appendChild(qr);
+          add('qr-sticker-name', name).title = name;
+          add('qr-sticker-tag', tag);
+          if (showLocation) add('qr-sticker-meta', location);
+          sheet.appendChild(sticker);
+        });
+      };
+      document.getElementById('stickerModal').addEventListener('show.bs.modal', buildSheet);
+      document.getElementById('stickerSize').addEventListener('change', buildSheet);
+      document.getElementById('stickerLocation').addEventListener('change', buildSheet);
+      document.getElementById('stickerPrint').addEventListener('click', () => {
+        const copy = sheet.cloneNode(true);
+        copy.removeAttribute('id');
+        printNode('print-sheet', copy);
+      });
     })();
+  </script>
+  <script src="assets/js/app-dialogs.js"></script>
+  <script>
+    document.getElementById('purchaseModal').addEventListener('show.bs.modal', (event) => {
+      const name = event.relatedTarget ? event.relatedTarget.dataset.name : '';
+      document.getElementById('purchaseItemName').textContent = name;
+      document.getElementById('purchaseItemValue').value = 'inventory:' + name;
+      document.getElementById('purchaseQty').value = 1;
+      document.getElementById('purchaseReason').value = 'Manual';
+      document.getElementById('purchaseEstimate').value = '';
+    });
   </script>
   <script src="assets/js/main.js"></script>
   <script src="assets/js/table-sort.js"></script>

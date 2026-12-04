@@ -92,6 +92,40 @@ $grouped = [];
 foreach ($locations as $loc) { $grouped[$loc['department']][$loc['building']][] = $loc; }
 $buildingTotal = 0; foreach ($grouped as $bs) { $buildingTotal += count($bs); }
 $departments = array_values(array_unique(array_column($locations, 'department')));
+
+// Per room: what is stored there and what is currently borrowed into it.
+$roomContents = [];
+$onLoan = [];
+$loanRows = $conn->query("SELECT ri.inventory_id, ri.quantity, ri.origin_location_id, i.asset_name, i.asset_tag, i.category, i.is_countable, r.req_number, r.location_id AS target_id, r.use_location, r.borrow_until, u.full_name AS borrower
+  FROM tbl_requisition_items ri
+  INNER JOIN tbl_requisitions r ON r.id = ri.requisition_id
+  INNER JOIN tbl_inventory i ON i.id = ri.inventory_id
+  INNER JOIN tbl_users u ON u.id = r.requester_id
+  WHERE r.status = 'Fulfilled'")->fetch_all(MYSQLI_ASSOC);
+foreach ($loanRows as $loan) {
+  $until = $loan['borrow_until'] ? date('M j, g:i A', strtotime($loan['borrow_until'])) : '';
+  if ($loan['target_id']) {
+    $roomContents[(int) $loan['target_id']]['borrowed'][] = ['name' => $loan['asset_name'], 'qty' => $loan['is_countable'] ? (int) $loan['quantity'] : 0, 'icon' => category_icon($loan['category']), 'tag' => $loan['asset_tag'], 'who' => $loan['borrower'], 'req' => $loan['req_number'], 'until' => $until];
+  }
+  if (!$loan['is_countable']) {
+    $onLoan[(int) $loan['inventory_id']] = (int) $loan['target_id'];
+  }
+}
+$storedRows = $conn->query("SELECT id, asset_tag, asset_name, category, is_countable, quantity, location_id FROM tbl_inventory WHERE status <> 'Retired' AND location_id IS NOT NULL ORDER BY asset_name, asset_tag")->fetch_all(MYSQLI_ASSOC);
+foreach ($storedRows as $asset) {
+  if (isset($onLoan[(int) $asset['id']]) && $onLoan[(int) $asset['id']] === (int) $asset['location_id']) {
+    continue;
+  }
+  if ($asset['is_countable'] && (int) $asset['quantity'] <= 0) {
+    continue;
+  }
+  $roomContents[(int) $asset['location_id']]['stored'][] = ['name' => $asset['asset_name'], 'qty' => $asset['is_countable'] ? (int) $asset['quantity'] : 0, 'icon' => category_icon($asset['category']), 'tag' => $asset['asset_tag']];
+}
+$roomSummaries = [];
+foreach ($locations as $loc) {
+  $content = $roomContents[(int) $loc['id']] ?? [];
+  $roomSummaries[(int) $loc['id']] = ['title' => $loc['department'] . ' / ' . $loc['building'] . ' / Room ' . $loc['room_number'], 'stored' => $content['stored'] ?? [], 'borrowed' => $content['borrowed'] ?? []];
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -100,7 +134,7 @@ $departments = array_values(array_unique(array_column($locations, 'department'))
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
-  <title>Locations - NiceAdmin Template</title>
+  <title>Locations - PMQTS</title>
   <link href="assets/img/favicon.png" rel="icon">
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,500,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
@@ -130,6 +164,26 @@ $departments = array_values(array_unique(array_column($locations, 'department'))
     .loc-ibtn:hover:not(:disabled) { background: #eaf2ff; color: #4154f1; }
     .loc-ibtn.danger:hover:not(:disabled) { background: #fdecea; color: #dc3545; }
     .loc-ibtn:disabled { opacity: .3; cursor: not-allowed; }
+    .loc-sec + .loc-sec { margin-top: 1.25rem; }
+    .loc-sec-head { display: flex; align-items: center; gap: .5rem; margin-bottom: .6rem; color: #012970; }
+    .loc-sec-chip { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; font-size: .9rem; }
+    .loc-sec-chip.tone-primary { background: #eaf2ff; color: #4154f1; }
+    .loc-sec-chip.tone-success { background: #e8f6ee; color: #198754; }
+    .loc-sec-name { font-weight: 700; }
+    .loc-sec-count { min-width: 24px; padding: .1rem .5rem; border-radius: 999px; background: #f1f3f7; color: #6c757d; font-size: .75rem; font-weight: 700; text-align: center; }
+    .loc-sec-empty { padding: .75rem; border: 1px dashed #d5dae3; border-radius: .6rem; color: #adb5bd; font-size: .85rem; text-align: center; }
+    .loc-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+    .loc-card { display: flex; gap: .7rem; padding: .7rem; border: 1px solid #e3e6ea; border-radius: .7rem; background: #fff; transition: border-color .15s, box-shadow .15s; }
+    .loc-card:hover { border-color: #b9c9f5; box-shadow: 0 1px 4px rgba(65,84,241,.12); }
+    .loc-card-icon { width: 46px; height: 46px; flex: 0 0 46px; display: grid; place-items: center; border-radius: .6rem; background: #f6f9ff; color: #4154f1; font-size: 1.4rem; }
+    .loc-card-info { min-width: 0; flex: 1 1 auto; }
+    .loc-card-name { overflow: hidden; color: #012970; font-weight: 600; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+    .loc-card-badges { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .2rem; }
+    .loc-card-tag, .loc-card-qty { padding: .05rem .45rem; border-radius: 999px; font-size: .7rem; font-weight: 600; }
+    .loc-card-tag { background: #eaf2ff; color: #4154f1; font-family: monospace; }
+    .loc-card-qty { background: #e8f6ee; color: #198754; }
+    .loc-card-line { overflow: hidden; margin-top: .2rem; color: #6c757d; font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
+    .loc-card-line i { margin-right: .3rem; }
     .loc-modal-icon { width: 44px; height: 44px; flex: 0 0 44px; display: grid; place-items: center; border-radius: 50%; background: #eaf2ff; color: #4154f1; font-size: 1.25rem; }
     .loc-field { margin-bottom: 1rem; }
     .loc-field .form-label { display: flex; align-items: center; gap: .5rem; font-weight: 600; margin-bottom: .35rem; }
@@ -223,7 +277,9 @@ include __DIR__ . '/../includes/navbar.php';
                   $search = strtolower($dept . ' ' . $building . ' ' . $room['room_number']);
                 ?>
                   <div class="loc-row" data-search="<?= h($search) ?>">
-                    <div class="loc-rname" title="Room <?= h($room['room_number']) ?>">Room <?= h($room['room_number']) ?><small><?= $assetCount ?> asset<?= $assetCount === 1 ? '' : 's' ?></small></div>
+                    <?php $summary = $roomSummaries[(int) $room['id']]; $storedCount = count($summary['stored']); $loanCount = count($summary['borrowed']); ?>
+                    <div class="loc-rname" title="Room <?= h($room['room_number']) ?>">Room <?= h($room['room_number']) ?><small><?= $storedCount ?> stored<?= $loanCount ? ' · ' . $loanCount . ' borrowed' : '' ?></small></div>
+                    <button type="button" class="loc-ibtn view-contents" title="View items" aria-label="View items in Room <?= h($room['room_number']) ?>" data-id="<?= (int) $room['id'] ?>" data-bs-toggle="modal" data-bs-target="#contentsModal"><i class="bi bi-box-seam"></i></button>
                     <?php if ($isAdmin): ?>
                       <div class="loc-actions">
                         <button type="button" class="loc-ibtn edit-location" title="Edit" data-id="<?= (int) $room['id'] ?>" data-department="<?= h($room['department']) ?>" data-building="<?= h($room['building']) ?>" data-room="<?= h($room['room_number']) ?>" data-bs-toggle="modal" data-bs-target="#editLocationModal"><i class="bi bi-pencil"></i></button>
@@ -359,10 +415,83 @@ include __DIR__ . '/../includes/navbar.php';
       </div>
       <?php endif; ?>
 
+      <div class="modal fade" id="contentsModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+          <div class="modal-content">
+            <div class="modal-header border-0 pb-0">
+              <div class="d-flex align-items-center gap-3">
+                <div class="loc-modal-icon"><i class="bi bi-box-seam"></i></div>
+                <div><h5 class="modal-title mb-0">Room items</h5><div class="small text-muted" id="contentsTitle"></div></div>
+              </div>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body" id="contentsBody"></div>
+          </div>
+        </div>
+      </div>
+
     </div>
   </main>
 
   <script src="assets/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
+  <script>
+    (() => {
+      const rooms = <?= json_encode($roomSummaries, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+      const body = document.getElementById('contentsBody');
+      const el = (tag, className, text) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+      const section = (title, icon, tone, items, lines) => {
+        const wrap = el('div', 'loc-sec');
+        const head = el('div', 'loc-sec-head');
+        const chip = el('span', 'loc-sec-chip tone-' + tone);
+        chip.append(el('i', 'bi ' + icon));
+        head.append(chip, el('span', 'loc-sec-name', title), el('span', 'loc-sec-count', String(items.length)));
+        wrap.append(head);
+        if (!items.length) {
+          wrap.append(el('div', 'loc-sec-empty', 'Nothing here'));
+          return wrap;
+        }
+        const grid = el('div', 'loc-cards');
+        items.forEach((item) => {
+          const card = el('div', 'loc-card');
+          const tile = el('div', 'loc-card-icon');
+          tile.append(el('i', 'bi ' + item.icon));
+          const info = el('div', 'loc-card-info');
+          const title = el('div', 'loc-card-name', item.name);
+          title.title = item.name;
+          info.append(title);
+          const badges = el('div', 'loc-card-badges');
+          if (item.tag) badges.append(el('span', 'loc-card-tag', item.tag));
+          if (item.qty) badges.append(el('span', 'loc-card-qty', '× ' + item.qty));
+          if (badges.children.length) info.append(badges);
+          lines(item).forEach(([lineIcon, text]) => {
+            if (!text) return;
+            const line = el('div', 'loc-card-line');
+            line.append(el('i', 'bi ' + lineIcon), document.createTextNode(text));
+            info.append(line);
+          });
+          card.append(tile, info);
+          grid.append(card);
+        });
+        wrap.append(grid);
+        return wrap;
+      };
+      document.querySelectorAll('.view-contents').forEach((button) => {
+        button.addEventListener('click', () => {
+          const room = rooms[button.dataset.id];
+          document.getElementById('contentsTitle').textContent = room.title;
+          body.replaceChildren(
+            section('Stored here', 'bi-archive-fill', 'primary', room.stored, () => []),
+            section('Borrowed here', 'bi-box-arrow-in-down', 'success', room.borrowed, (item) => [['bi-person', item.who], ['bi-clock', item.until && 'Until ' + item.until]])
+          );
+        });
+      });
+    })();
+  </script>
   <script>
     (() => {
       const input = document.getElementById('locSearch');

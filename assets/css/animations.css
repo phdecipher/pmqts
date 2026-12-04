@@ -1,0 +1,51 @@
+/* Fluid motion layer. Loaded through responsive.css so every app page gets it.
+   Kept deliberately minimal: short fades only, no staggered delays, and no
+   hover lifts/bounces. Only opacity is animated, and nothing is left
+   transformed once an animation ends. */
+
+:root {
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --dur-fast: .12s;
+  --dur: .15s;
+}
+
+@keyframes fx-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Page entrance */
+#main .pagetitle { animation: fx-fade-in var(--dur) var(--ease-out) backwards; }
+#main section.section, #main section.dashboard { animation: fx-fade-in var(--dur) var(--ease-out) backwards; }
+.alert { animation: fx-fade-in var(--dur-fast) var(--ease-out) backwards; }
+
+/* Cards, tiles and table rows fade in together, with no stagger */
+.ds-item, .mt-item, .jo-item, .loc-dept, .loc-stat, .req-card, .info-card, .loc-row,
+main table.table tbody tr {
+  animation: fx-fade-in var(--dur-fast) var(--ease-out) backwards;
+}
+
+/* Buttons, pills, form controls: quick color/border feedback only, no movement */
+.btn, .nav-pills .nav-link, .nav-tabs .nav-link, .loc-ibtn {
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, opacity var(--dur-fast) ease;
+}
+.form-control, .form-select { transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease; }
+.badge { transition: background-color var(--dur-fast) ease; }
+
+/* Sidebar */
+.sidebar-nav .nav-link { transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+
+/* Dropdowns and modals: short fade, no slide/bounce */
+.dropdown-menu.show { animation: fx-fade-in var(--dur-fast) var(--ease-out); }
+.modal.fade .modal-dialog { transition: opacity var(--dur-fast) ease; }
+.modal-backdrop.fade { transition: opacity var(--dur-fast) ease; }
+.toast.show, .alert.show { animation: fx-fade-in var(--dur-fast) var(--ease-out); }
+
+/* Respect users who prefer less motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

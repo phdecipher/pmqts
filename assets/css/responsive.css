@@ -1,3 +1,4 @@
+@import url('animations.css');
 /* Responsive and mobile-friendly overrides, loaded after style.css. */
 
 html, body { overflow-x: hidden; }

@@ -3,6 +3,11 @@ require_once __DIR__ . '/../config/app.php';
 require_login();
 require_access('requisitions');
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../config/school-hours.php';
+require_once __DIR__ . '/../config/notifications.php';
+require_once __DIR__ . '/../config/gate-pass.php';
+gate_pass_ensure_schema($conn);
+$schoolHours = school_hours($conn);
 
 $flash = take_flash();
 $csrfToken = csrf_token();
@@ -45,10 +50,19 @@ function location_text(array $row): string
   return $row['department'] . ' / ' . $row['building'] . ' / Room ' . $row['room_number'];
 }
 
-function can_fulfill(array $req, int $userId): bool
+function can_fulfill(array $req, int $userId, ?mysqli $conn = null): bool
 {
-  return current_role() === 'admin' || current_role() === 'maintenance_personnel'
-    || (has_role('property_custodian') && (int) $req['processed_by'] === $userId);
+  if (current_role() === 'admin' || current_role() === 'maintenance_personnel'
+    || (has_role('property_custodian') && (int) $req['processed_by'] === $userId)) {
+    return true;
+  }
+  // Off-campus handovers can also be done by the assigned custodian or approver.
+  if (empty($req['is_offsite'])) {
+    return false;
+  }
+  $assigned = static fn(string $column, string $key) => $conn ? is_assigned($conn, (int) $req['id'], $userId, $column) : !empty($req[$key]);
+  return (has_role('property_custodian') && $assigned('custodian_id', 'custodian_ok'))
+    || (has_role('approver', 'department_head') && $assigned('approver_id', 'approver_ok'));
 }
 
 function is_assigned(mysqli $conn, int $requisitionId, int $userId, string $column): bool
@@ -107,6 +121,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $names = $_POST['item_name'] ?? [];
       $quantities = $_POST['quantity'] ?? [];
       $locationId = filter_var($_POST['location_id'] ?? null, FILTER_VALIDATE_INT);
+      $isOffsite = ($_POST['trip_type'] ?? 'campus') === 'offsite';
+      $destination = mb_substr(trim((string) ($_POST['destination'] ?? '')), 0, 150 - strlen(OFFSITE_PREFIX));
+      if ($isOffsite) {
+        if ($destination === '') {
+          throw new InvalidArgumentException('Enter where the items will be taken outside the school.');
+        }
+        $locationId = null;
+      }
       $purpose = trim($_POST['purpose'] ?? '');
       $parseLocal = static function ($value) {
         $value = trim((string) $value);
@@ -121,9 +143,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       if ($untilDate <= new DateTime() || $untilDate <= $fromDate) {
         throw new InvalidArgumentException('The "to" date and time must be in the future and after the "from" date and time.');
       }
+      if (!school_hours_contains($fromDate, $schoolHours) || !school_hours_contains($untilDate, $schoolHours)) {
+        throw new InvalidArgumentException('Requests can only be made within school hours (' . school_hours_label($schoolHours['open']) . ' to ' . school_hours_label($schoolHours['close']) . ').');
+      }
       $borrowFrom = $fromDate->format('Y-m-d H:i:s');
       $borrowUntil = $untilDate->format('Y-m-d H:i:s');
-      if (!is_array($names) || !is_array($quantities) || !$locationId || mb_strlen($purpose) > 255) {
+      if (!is_array($names) || !is_array($quantities) || (!$isOffsite && !$locationId) || mb_strlen($purpose) > 255) {
         throw new InvalidArgumentException('Select at least one item, enter quantities and choose where they will be used.');
       }
 
@@ -135,38 +160,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($name === '' && !$qty) {
           continue;
         }
-        if ($name === '' || !$qty || $qty < 1) {
-          throw new InvalidArgumentException('Every row needs an item and a quantity of at least 1.');
+        if ($name === '' || !$qty || $qty < 1 || $qty > 1000000) {
+          throw new InvalidArgumentException('Every row needs an item and a quantity between 1 and 1,000,000.');
         }
         $wanted[$name] = ($wanted[$name] ?? 0) + $qty;
+        if ($wanted[$name] > 1000000) {
+          throw new InvalidArgumentException('The total quantity for each item cannot exceed 1,000,000.');
+        }
       }
       if (!$wanted || count($wanted) > 30) {
         throw new InvalidArgumentException('Select between 1 and 30 items.');
       }
 
-      $locationStatement = $conn->prepare('SELECT department, building, room_number FROM tbl_locations WHERE id = ?');
-      $locationStatement->bind_param('i', $locationId);
-      $locationStatement->execute();
-      $locationRow = $locationStatement->get_result()->fetch_assoc();
-      if (!$locationRow) {
-        throw new InvalidArgumentException('Select a valid location.');
+      if ($isOffsite) {
+        $locationRow = ['use_text' => OFFSITE_PREFIX . $destination];
+      } else {
+        $locationStatement = $conn->prepare('SELECT department, building, room_number FROM tbl_locations WHERE id = ?');
+        $locationStatement->bind_param('i', $locationId);
+        $locationStatement->execute();
+        $locationRow = $locationStatement->get_result()->fetch_assoc();
+        if (!$locationRow) {
+          throw new InvalidArgumentException('Select a valid location.');
+        }
       }
 
       $lines = [];
+      $assignedApproverStatement = $conn->prepare('SELECT EXISTS (SELECT 1 FROM tbl_inventory WHERE asset_name = ? AND approver_id = ?) AS assigned');
+      $categoryStatement = $conn->prepare("SELECT category FROM tbl_inventory WHERE asset_name = ? AND status <> 'Retired' ORDER BY id LIMIT 1 FOR UPDATE");
       foreach ($wanted as $name => $qty) {
-        $units = available_rows($conn, $name, true);
-        $totalAvailable = array_sum($units);
-        if ($totalAvailable === 0) {
-          throw new InvalidArgumentException("\"$name\" is not available for requisition.");
-        }
-        if ($qty > $totalAvailable) {
-          throw new InvalidArgumentException("Only $totalAvailable unit(s) of \"$name\" are available. Reduce the quantity.");
-        }
-        $categoryStatement = $conn->prepare('SELECT category FROM tbl_inventory WHERE id = ?');
-        $firstId = (int) array_key_first($units);
-        $categoryStatement->bind_param('i', $firstId);
+        $categoryStatement->bind_param('s', $name);
         $categoryStatement->execute();
-        $lines[] = ['name' => $name, 'qty' => $qty, 'category' => (string) $categoryStatement->get_result()->fetch_assoc()['category']];
+        $item = $categoryStatement->get_result()->fetch_assoc();
+        if (!$item) {
+          throw new InvalidArgumentException("\"$name\" is not in the available item catalog.");
+        }
+        $category = (string) $item['category'];
+        $assignedApproverStatement->bind_param('si', $name, $userId);
+        $assignedApproverStatement->execute();
+        $autoApproved = (bool) $assignedApproverStatement->get_result()->fetch_assoc()['assigned'];
+        $lines[] = ['name' => $name, 'qty' => $qty, 'category' => $category, 'auto_approved' => $autoApproved];
       }
 
       // The requisition row keeps a summary (first item, total quantity) for lists and procurement.
@@ -176,18 +208,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $category = count($categories) === 1 ? $categories[0] : 'Multiple';
 
       $number = 'REQ-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
-      $status = current_role() === 'teacher' ? 'Pending Approval' : 'Pending Custodian';
-      $useLocation = mb_substr(location_text($locationRow), 0, 150);
-      $statement = $conn->prepare('INSERT INTO tbl_requisitions (req_number, requester_id, item_name, category, quantity, location_id, use_location, purpose, borrow_from, borrow_until, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      $status = count(array_filter($lines, fn($line) => !$line['auto_approved'])) > 0 ? 'Pending Approval' : 'Pending Custodian';
+      $useLocation = mb_substr($isOffsite ? $locationRow['use_text'] : location_text($locationRow), 0, 150);
+      $statement = $conn->prepare('INSERT INTO tbl_requisitions (req_number, requester_id, item_name, category, quantity, location_id, use_location, purpose, borrow_from, borrow_until, status, is_offsite, destination) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
       $purposeValue = $purpose === '' ? null : $purpose;
-      $statement->bind_param('sissiisssss', $number, $userId, $itemName, $category, $quantity, $locationId, $useLocation, $purposeValue, $borrowFrom, $borrowUntil, $status);
+      $offsiteFlag = $isOffsite ? 1 : 0;
+      $destinationValue = $isOffsite ? $destination : null;
+      $statement->bind_param('sissiisssssis', $number, $userId, $itemName, $category, $quantity, $locationId, $useLocation, $purposeValue, $borrowFrom, $borrowUntil, $status, $offsiteFlag, $destinationValue);
       $statement->execute();
       $requisitionId = (int) $conn->insert_id;
-      $lineStatement = $conn->prepare('INSERT INTO tbl_requisition_lines (requisition_id, item_name, category, quantity, approval_status) VALUES (?, ?, ?, ?, ?)');
-      $lineApproval = $status === 'Pending Approval' ? 'Pending' : 'Approved';
+      $lineStatement = $conn->prepare('INSERT INTO tbl_requisition_lines (requisition_id, item_name, category, quantity, approval_status, decided_by, decided_at, decision_note) VALUES (?, ?, ?, ?, ?, ?, IF(? IS NULL, NULL, NOW()), ?)');
       foreach ($lines as $line) {
-        $lineStatement->bind_param('issis', $requisitionId, $line['name'], $line['category'], $line['qty'], $lineApproval);
+        $lineApproval = $line['auto_approved'] ? 'Approved' : 'Pending';
+        $deciderId = $line['auto_approved'] ? $userId : null;
+        $decisionNote = $line['auto_approved'] ? 'Automatically approved by the assigned approver on submission.' : null;
+        $lineStatement->bind_param('issisiis', $requisitionId, $line['name'], $line['category'], $line['qty'], $lineApproval, $deciderId, $deciderId, $decisionNote);
         $lineStatement->execute();
+      }
+      if ($status === 'Pending Approval') {
+        $pendingNames = array_column(array_filter($lines, fn($line) => !$line['auto_approved']), 'name');
+        notify_assigned_or_role($conn, $pendingNames, 'approver_id', 'approver', 'New requisition to review', "$number ({$_SESSION['full_name']}) is waiting for your approval.", 'pages/requisitions.php?id=' . $requisitionId, 'bi-clipboard-check');
+      } else {
+        notify_assigned_or_role($conn, array_column($lines, 'name'), 'custodian_id', 'property_custodian', 'New requisition to process', "$number ({$_SESSION['full_name']}) is ready for fulfillment.", 'pages/requisitions.php?id=' . $requisitionId, 'bi-box-seam');
       }
       set_flash("Requisition $number submitted" . ($status === 'Pending Approval' ? ' and sent to the approver.' : ' and sent to the property custodian.'));
     } elseif (in_array($action, ['approve', 'reject'], true) && $id) {
@@ -241,11 +283,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $statement = $conn->prepare("UPDATE tbl_requisitions SET status = 'Pending Custodian', item_name = ?, category = ?, quantity = ?, reviewed_by = ?, reviewed_at = NOW() WHERE id = ?");
         $statement->bind_param('ssiii', $summaryName, $summaryCategory, $summaryQty, $userId, $id);
         $statement->execute();
+        notify_user($conn, (int) $req['requester_id'], 'Requisition reviewed', "{$req['req_number']} was approved and sent to the property custodian.", 'pages/requisitions.php?id=' . $id, 'bi-check2-circle');
+        notify_assigned_or_role($conn, array_column($kept, 'item_name'), 'custodian_id', 'property_custodian', 'Requisition to process', "{$req['req_number']} is ready for fulfillment.", 'pages/requisitions.php?id=' . $id, 'bi-box-seam');
         set_flash('All items were reviewed. The requisition was sent to the property custodian.');
       } else {
         $statement = $conn->prepare("UPDATE tbl_requisitions SET status = 'Rejected', reviewed_by = ?, review_note = ?, reviewed_at = NOW() WHERE id = ?");
         $statement->bind_param('isi', $userId, $noteValue, $id);
         $statement->execute();
+        notify_user($conn, (int) $req['requester_id'], 'Requisition rejected', "{$req['req_number']} was rejected." . ($noteValue ? " Reason: $noteValue" : ''), 'pages/requisitions.php?id=' . $id, 'bi-x-circle');
         set_flash('All items were rejected, so the requisition was rejected.');
       }
     } elseif ($action === 'process' && $id) {
@@ -287,6 +332,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $statement = $conn->prepare("UPDATE tbl_requisitions SET status = 'Ready for Fulfillment', processed_by = ?, processed_at = NOW(), job_order_number = ? WHERE id = ?");
         $statement->bind_param('isi', $userId, $jobOrder, $id);
         $statement->execute();
+        notify_user($conn, (int) $req['requester_id'], 'Requisition ready', "{$req['req_number']} is ready for pickup under job order $jobOrder.", 'pages/requisitions.php?id=' . $id, 'bi-box-seam');
+                notify_role($conn, 'maintenance_personnel', 'New job order', "Job order $jobOrder for {$req['req_number']} is ready to prepare and fulfill." . (!empty($req['is_offsite']) ? ' Off campus: hand the items to the requester, then mark fulfilled to issue the gate pass.' : ''), 'pages/job-orders.php', 'bi-clipboard-check', $userId);
         set_flash("Stock is available. Job order $jobOrder is ready to print.");
       } else {
         $source = 'Requisition';
@@ -303,6 +350,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $statement = $conn->prepare("UPDATE tbl_requisitions SET status = 'Awaiting Procurement', processed_by = ?, processed_at = NOW() WHERE id = ?");
         $statement->bind_param('ii', $userId, $id);
         $statement->execute();
+        notify_user($conn, (int) $req['requester_id'], 'Requisition awaiting stock', "{$req['req_number']} is short by $shortfall unit(s). Purchase request $prNumber was created.", 'pages/requisitions.php?id=' . $id, 'bi-cart-plus');
+        notify_role($conn, 'procurement_personnel', 'New purchase request', "Purchase request $prNumber was auto-created from requisition {$req['req_number']}.", 'pages/procurement.php', 'bi-cart-plus');
         set_flash("Not enough stock ($shortfall short). Purchase request $prNumber was created automatically.", 'warning');
       }
     } elseif ($action === 'fulfill' && $id) {
@@ -310,8 +359,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       if (!$req || $req['status'] !== 'Ready for Fulfillment') {
         throw new InvalidArgumentException('This requisition is not ready for fulfillment.');
       }
-      if (!can_fulfill($req, $userId)) {
-        throw new InvalidArgumentException('Only the processing custodian or maintenance personnel can mark this requisition fulfilled.');
+      if (!can_fulfill($req, $userId, $conn)) {
+        throw new InvalidArgumentException('Only maintenance, or the assigned custodian or approver for off-campus requests, can mark this requisition fulfilled.');
       }
       $statement = $conn->prepare("UPDATE tbl_requisitions SET status = 'Fulfilled', fulfilled_by = ?, fulfilled_at = NOW() WHERE id = ?");
       $statement->bind_param('ii', $userId, $id);
@@ -327,7 +376,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $statement = $conn->prepare('UPDATE tbl_inventory i INNER JOIN tbl_requisition_items ri ON ri.inventory_id = i.id SET i.location = ?, i.location_id = ? WHERE ri.requisition_id = ? AND i.is_countable = 0');
       $statement->bind_param('sii', $req['use_location'], $req['location_id'], $id);
       $statement->execute();
-      set_flash('Requisition fulfilled. Countable stock was deducted and other items were moved to the requested location.');
+      $gatePass = null;
+      if ((int) $req['is_offsite'] === 1) {
+        $gatePass = gate_pass_issue($conn, $req, $userId);
+        notify_role($conn, 'security_personnel', 'Gate pass issued', "{$gatePass['pass_number']}: equipment from {$req['req_number']} will leave for {$req['destination']}.", 'pages/gate-security.php?pass=' . urlencode($gatePass['pass_number']), 'bi-shield-check');
+      }
+      notify_user($conn, (int) $req['requester_id'], $gatePass ? 'Equipment released' : 'Requisition fulfilled', "{$req['req_number']} has been " . ($gatePass ? "released. Present gate pass {$gatePass['pass_number']} at the gate." : 'fulfilled.') . ($req['borrow_until'] ? ' Please return by ' . date('M j, Y g:i A', strtotime($req['borrow_until'])) . '.' : ''), $gatePass ? 'pages/gate-pass.php?id=' . $id : 'pages/requisitions.php?id=' . $id, $gatePass ? 'bi-shield-check' : 'bi-check2-circle');
+      set_flash($gatePass ? "Equipment released. Gate pass {$gatePass['pass_number']} was generated for Security." : 'Requisition fulfilled. Countable stock was deducted and other items were moved to the requested location.');
     } elseif ($action === 'return' && $id) {
       $req = fetch_requisition($conn, $id);
       if (!$req || $req['status'] !== 'Fulfilled') {
@@ -348,6 +403,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $statement = $conn->prepare('UPDATE tbl_inventory i INNER JOIN tbl_requisition_items ri ON ri.inventory_id = i.id SET i.location = ri.origin_location, i.location_id = ri.origin_location_id WHERE ri.requisition_id = ? AND i.is_countable = 0 AND ri.origin_location IS NOT NULL');
       $statement->bind_param('i', $id);
       $statement->execute();
+      $statement = $conn->prepare("UPDATE tbl_gate_passes SET status = 'Returned', in_by = COALESCE(in_by, ?), in_at = COALESCE(in_at, NOW()), remarks = COALESCE(remarks, 'Recorded as returned by staff.') WHERE requisition_id = ? AND status <> 'Returned'");
+      $statement->bind_param('ii', $userId, $id);
+      $statement->execute();
       set_flash('Requisition returned. Assets went back to their original location and countable stock was restored.');
     } elseif ($action === 'report' && $id) {
       $req = fetch_requisition($conn, $id);
@@ -367,7 +425,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       if ($type === 'Disposal' && !in_array($method, REPORT_DISPOSAL_METHODS, true)) {
         throw new InvalidArgumentException('Select a disposal method.');
       }
-      $statement = $conn->prepare('SELECT i.id, i.is_countable, ri.quantity AS req_qty FROM tbl_requisition_items ri INNER JOIN tbl_inventory i ON i.id = ri.inventory_id WHERE ri.requisition_id = ? AND ri.inventory_id = ? FOR UPDATE');
+      $statement = $conn->prepare('SELECT i.id, i.is_countable, i.asset_name, ri.quantity AS req_qty FROM tbl_requisition_items ri INNER JOIN tbl_inventory i ON i.id = ri.inventory_id WHERE ri.requisition_id = ? AND ri.inventory_id = ? FOR UPDATE');
       $statement->bind_param('ii', $id, $inventoryId);
       $statement->execute();
       $item = $statement->get_result()->fetch_assoc();
@@ -407,6 +465,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $statement = $conn->prepare("INSERT INTO tbl_maintenance (inventory_id, maintenance_type, due_date, status, notes, pulled_out_at) VALUES (?, 'Repair', CURDATE(), 'Pulled Out', ?, NOW())");
         $statement->bind_param('is', $targetId, $maintenanceNote);
         $statement->execute();
+        notify_role($conn, 'maintenance_personnel', 'Repair reported', "{$item['asset_name']} was pulled out for repair while returning {$req['req_number']}.", 'pages/maintenance.php', 'bi-tools', $userId);
       }
       $statement = $conn->prepare('INSERT INTO tbl_requisition_reports (requisition_id, inventory_id, report_type, quantity, disposal_method, notes, split_inventory_id, reported_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
       $statement->bind_param('iisissii', $id, $inventoryId, $type, $qty, $disposalMethod, $notes, $splitId, $userId);
@@ -448,9 +507,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $canRequest = has_role('teacher', 'department_head', 'approver', 'property_custodian');
-$items = $conn->query("SELECT i.asset_name, MIN(i.category) AS category, SUM(" . STOCK_DISPLAY_EXPR . ") AS available FROM tbl_inventory i
-  WHERE i.status = 'Active'
-  GROUP BY i.asset_name HAVING available > 0 ORDER BY i.asset_name")->fetch_all(MYSQLI_ASSOC);
+$items = $conn->query("SELECT i.asset_name, MIN(i.category) AS category, SUM(CASE WHEN i.status = 'Active' THEN " . AVAILABLE_EXPR . " ELSE 0 END) AS available FROM tbl_inventory i
+  WHERE i.status <> 'Retired'
+  GROUP BY i.asset_name ORDER BY i.asset_name")->fetch_all(MYSQLI_ASSOC);
 $locations = $conn->query('SELECT id, department, building, room_number FROM tbl_locations ORDER BY department, building, room_number')->fetch_all(MYSQLI_ASSOC);
 
 $listSql = "SELECT r.*, u.full_name AS requester, rv.full_name AS reviewer, pr.full_name AS processor, fu.full_name AS fulfiller,
@@ -497,7 +556,7 @@ $requisitions = array_values(array_filter($requisitions, function ($r) use ($rol
   return $role === 'admin'
     || (int) $r['requester_id'] === $userId
     || $role === 'maintenance_personnel'
-    || (in_array($role, ['approver', 'department_head'], true) && $r['approver_ok'])
+    || (in_array($role, ['approver', 'department_head'], true) && array_filter($r['lines'], fn($line) => $line['mine']))
     || ($role === 'property_custodian' && ($r['custodian_ok'] || (int) $r['processed_by'] === $userId));
 }));
 
@@ -525,12 +584,12 @@ $badges = [
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
-  <title>Requisitions - NiceAdmin Template</title>
+  <title>Requisitions - PMQTS</title>
   <link href="assets/img/favicon.png" rel="icon">
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,500,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <script src="assets/js/responsive.js" defer></script>
   <style>
@@ -541,7 +600,21 @@ $badges = [
     #reqTable tbody td { padding: 14px 12px; border-bottom: 1px solid #e9ecef; vertical-align: top; }
     #reqTable tbody tr:hover > td { background: #f8fbff; }
     #reqTable tbody td:first-child { border-left: 4px solid var(--req-accent, #adb5bd); }
-    #reqTable .req-item { display: flex; align-items: center; gap: .5rem; padding: 3px 0; }
+    #reqTable .req-items { display: flex; flex-direction: column; gap: .35rem; min-width: 14rem; }
+    #reqTable .req-item { display: flex; align-items: center; gap: .6rem; padding: .35rem .6rem .35rem .4rem; border: 1px solid #e3e6ea; border-radius: .6rem; background: #fff; }
+    #reqTable .req-item-icon { flex: 0 0 34px; width: 34px; height: 34px; display: grid; place-items: center; border-radius: .6rem; background: #e7f0ff; color: #0d6efd; font-size: 1.1rem; }
+    #reqTable .req-item.is-rejected .req-item-icon { background: #f1f3f5; color: #adb5bd; }
+    #reqTable .req-item-state { flex: 0 0 22px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; font-size: .72rem; color: #fff; background: #198754; }
+    #reqTable .req-item.is-pending .req-item-state { background: #ffc107; color: #4d3a00; }
+    #reqTable .req-item.is-rejected { background: #fdf3f2; border-color: #f5c2c7; }
+    #reqTable .req-item.is-rejected .req-item-state { background: #dc3545; }
+    #reqTable .req-item.is-rejected .req-item-name { text-decoration: line-through; color: #6c757d; }
+    #reqTable .req-item-name { flex: 1 1 auto; min-width: 0; font-weight: 600; line-height: 1.25; }
+    #reqTable .req-qty { flex: 0 0 auto; }
+    #reqTable .req-tags { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-top: .5rem; color: #6c757d; font-size: .8rem; }
+    #reqTable .req-tag { font-family: var(--bs-font-monospace, monospace); font-size: .72rem; background: #f1f3f5; border: 1px solid #e3e6ea; border-radius: .35rem; padding: 0 .4rem; color: #495057; }
+    #reqTable .req-purpose { display: flex; gap: .4rem; margin-top: .5rem; padding: .35rem .6rem; border-left: 3px solid #ced4da; background: #f8f9fa; border-radius: 0 .4rem .4rem 0; color: #6c757d; font-size: .8rem; font-style: italic; }
+    #reqTable .req-purpose i { flex: 0 0 auto; margin-top: .1rem; }
     #reqTable .req-loc { display: flex; align-items: center; gap: .6rem; background: #f1f6ff; border: 1px solid #d3e3ff; border-radius: .6rem; padding: .5rem .75rem; min-width: 11rem; }
     #reqTable .req-loc-icon { flex: 0 0 auto; width: 2rem; height: 2rem; border-radius: 50%; background: #0d6efd; color: #fff; display: flex; align-items: center; justify-content: center; font-size: .9rem; }
     #reqTable .req-loc-room { font-weight: 700; color: #0a3d91; line-height: 1.2; }
@@ -619,7 +692,7 @@ include __DIR__ . '/../includes/navbar.php';
               <span class="input-group-text"><i class="bi bi-search"></i></span>
               <input type="search" class="form-control" id="reqSearch" placeholder="Search requisitions by number, requester, item, location, status or name..." autocomplete="off">
             </div>
-            <table class="table mb-0" id="reqTable">
+            <table class="table mb-0" id="reqTable" data-paginate data-filter="reqSearch" data-filter-columns="exclude-last" data-pagination-label="Requisitions pages">
               <thead>
                 <tr>
                   <th scope="col">Requisition</th>
@@ -663,13 +736,16 @@ include __DIR__ . '/../includes/navbar.php';
                                           <?php endif; ?>
                                         </div>
                                         <?php if ($line['approval_status'] === 'Pending' && $line['mine']): ?>
-                                          <form method="post" class="d-flex gap-2 mt-2">
+                                          <form method="post" class="d-flex gap-2 mt-2 review-line-form">
                                             <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
                                             <input type="hidden" name="id" value="<?= (int) $req['id'] ?>">
                                             <input type="hidden" name="line_id" value="<?= (int) $line['id'] ?>">
-                                            <input class="form-control form-control-sm" name="note" maxlength="255" placeholder="Note (required when rejecting)">
-                                            <button class="btn btn-success btn-sm" name="action" value="approve">Approve</button>
-                                            <button class="btn btn-outline-danger btn-sm" name="action" value="reject">Reject</button>
+                                            <div class="flex-grow-1">
+                                              <input class="form-control form-control-sm" name="note" maxlength="255" placeholder="Note (required when rejecting)" aria-label="Note for <?= h($line['item_name']) ?>" aria-describedby="reviewNoteError<?= (int) $line['id'] ?>">
+                                              <div class="invalid-feedback" id="reviewNoteError<?= (int) $line['id'] ?>">Enter a reason for rejecting the item.</div>
+                                            </div>
+                                            <button class="btn btn-success btn-sm align-self-start" name="action" value="approve">Approve</button>
+                                            <button class="btn btn-outline-danger btn-sm align-self-start" name="action" value="reject">Reject</button>
                                           </form>
                                         <?php elseif ($line['decider']): ?>
                                           <div class="small text-muted mt-1">by <?= h($line['decider']) ?><?= you_badge((int) $line['decided_by'] === $userId) ?><?= $line['decision_note'] ? ' — ' . h($line['decision_note']) : '' ?></div>
@@ -691,31 +767,42 @@ include __DIR__ . '/../includes/navbar.php';
                         <div class="fw-bold text-primary"><?= h($req['req_number']) ?></div>
                         <div class="small text-muted"><i class="bi bi-calendar3 me-1"></i><?= h(date('M j, Y · g:i A', strtotime((string) $req['created_at']))) ?></div>
                         <div class="small mt-1"><i class="bi bi-person-fill text-muted me-1"></i><span class="fw-semibold"><?= h($req['requester']) ?></span></div>
-                      </td>
-                      <td>
-                        <?php foreach ($req['lines'] as $line): ?>
-                          <?php $lineStatus = $line['approval_status']; ?>
-                          <div class="req-item">
-                            <?php if ($lineStatus === 'Rejected'): ?>
-                              <i class="bi bi-x-circle text-danger" title="Rejected<?= $line['decider'] ? ' by ' . h($line['decider']) : '' ?>"></i>
-                            <?php elseif ($status === 'Pending Approval' && $lineStatus === 'Pending'): ?>
-                              <i class="bi bi-hourglass-split text-warning" title="Awaiting approval"></i>
-                            <?php else: ?>
-                              <i class="bi bi-check-circle text-success" title="Approved"></i>
-                            <?php endif; ?>
-                            <span class="<?= $lineStatus === 'Rejected' ? 'text-decoration-line-through text-muted' : '' ?>"><?= h($line['item_name']) ?></span><span class="req-qty">×<?= (int) $line['quantity'] ?></span>
+                      </td>                      <td>
+<div class="req-items">
+                          <?php foreach ($req['lines'] as $line): ?>
+                            <?php
+                              $lineStatus = $line['approval_status'];
+                              if ($lineStatus === 'Rejected') { $stateClass = 'is-rejected'; $stateIcon = 'bi-x-lg'; $stateTitle = 'Rejected' . ($line['decider'] ? ' by ' . $line['decider'] : ''); }
+                              elseif ($status === 'Pending Approval' && $lineStatus === 'Pending') { $stateClass = 'is-pending'; $stateIcon = 'bi-hourglass-split'; $stateTitle = 'Awaiting approval'; }
+                              else { $stateClass = 'is-approved'; $stateIcon = 'bi-check-lg'; $stateTitle = 'Approved' . ($line['decision_note'] ? ': ' . $line['decision_note'] : ''); }
+                            ?>
+                            <div class="req-item <?= $stateClass ?>" title="<?= h($stateTitle) ?>">
+                              <span class="req-item-icon"><i class="bi <?= h(category_icon((string) ($line['category'] ?? ''))) ?>"></i></span>
+                              <span class="req-item-name"><?= h($line['item_name']) ?></span>
+                              <span class="req-item-state" title="<?= h($stateTitle) ?>"><i class="bi <?= $stateIcon ?>"></i></span>
+                              <span class="req-qty">×<?= (int) $line['quantity'] ?></span>
+                            </div>
+                          <?php endforeach; ?>
+                        </div>
+                        <?php if ($req['asset_tags']): ?>
+                          <div class="req-tags"><i class="bi bi-upc-scan"></i>
+                            <?php foreach (array_filter(array_map('trim', explode(',', (string) $req['asset_tags']))) as $tag): ?><span class="req-tag"><?= h($tag) ?></span><?php endforeach; ?>
                           </div>
-                        <?php endforeach; ?>
-                        <?php if ($req['asset_tags']): ?><div class="small font-monospace text-muted mt-1"><?= h($req['asset_tags']) ?></div><?php endif; ?>
-                        <?php if ($req['purpose']): ?><div class="small text-muted fst-italic mt-1"><?= h($req['purpose']) ?></div><?php endif; ?>
+                        <?php endif; ?>
+                        <?php if ($req['purpose']): ?><div class="req-purpose"><i class="bi bi-chat-left-quote"></i><span><?= h($req['purpose']) ?></span></div><?php endif; ?>
                       </td>
                       <td>
                         <?php $locParts = array_map('trim', explode(' / ', (string) $req['use_location'])); $locRoom = count($locParts) > 1 ? array_pop($locParts) : $req['use_location']; ?>
                         <div class="req-loc">
-                          <div class="req-loc-icon"><i class="bi bi-geo-alt-fill"></i></div>
+                          <div class="req-loc-icon"><i class="bi <?= !empty($req['is_offsite']) ? 'bi-box-arrow-up-right' : 'bi-geo-alt-fill' ?>"></i></div>
                           <div>
+                            <?php if (!empty($req['is_offsite'])): ?>
+                              <div class="req-loc-room"><?= h($req['destination'] ?: $locRoom) ?></div>
+                              <div class="req-loc-sub">Off campus</div>
+                            <?php else: ?>
                             <div class="req-loc-room"><?= h($locRoom) ?></div>
                             <?php if ($locParts && count($locParts) >= 1 && $locRoom !== $req['use_location']): ?><div class="req-loc-sub"><?= h(implode(' · ', $locParts)) ?></div><?php endif; ?>
+                            <?php endif; ?>
                           </div>
                         </div>
                       </td>
@@ -736,6 +823,7 @@ include __DIR__ . '/../includes/navbar.php';
                       <td>
                         <span class="badge rounded-pill <?= h($badges[$status] ?? 'bg-secondary') ?>"><?= h($status) ?></span>
                         <?php if ($req['job_order_number']): ?><div class="small mt-1"><i class="bi bi-file-earmark-text"></i> <?= h($req['job_order_number']) ?></div><?php endif; ?>
+                        <?php if (!empty($req['is_offsite']) && in_array($status, ['Fulfilled', 'Returned'], true)): ?><div class="small mt-1"><a href="pages/gate-pass.php?id=<?= (int) $req['id'] ?>" target="_blank"><i class="bi bi-shield-check"></i> Gate pass</a></div><?php endif; ?>
                         <?php if ($req['review_note']): ?><div class="small text-muted mt-1"><?= h($req['review_note']) ?></div><?php endif; ?>
                         <div class="req-handling small text-muted lh-sm mt-2">
                           <?php if ($req['reviewer']): ?>
@@ -759,15 +847,15 @@ include __DIR__ . '/../includes/navbar.php';
                           <?php if ($canReview): ?>
                             <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#review<?= (int) $req['id'] ?>"><i class="bi bi-clipboard-check"></i> Review</button>
                           <?php endif; ?>                          <?php if ($status === 'Pending Custodian' && has_role('property_custodian') && $req['custodian_ok']): ?>
-                            <form method="post" class="d-inline"><input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>"><input type="hidden" name="id" value="<?= (int) $req['id'] ?>"><button class="btn btn-primary btn-sm" name="action" value="process" title="Check availability and process">Process</button></form>
+                            <form method="post" class="d-inline confirm-form" data-icon="bi-gear text-primary" data-title="Process this requisition?" data-message="<?= h($req['req_number']) ?> will be checked against stock. If available, a job order is created; otherwise a purchase request is created." data-confirm="Process" data-style="btn-primary"><input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>"><input type="hidden" name="id" value="<?= (int) $req['id'] ?>"><button class="btn btn-primary btn-sm" name="action" value="process" title="Check availability and process">Process</button></form>
+                          <?php endif; ?>
+                          <?php if ($req['job_order_number'] && in_array($status, ['Ready for Fulfillment', 'Fulfilled', 'Returned'], true)): ?>
+                            <a class="btn <?= $status === 'Ready for Fulfillment' ? 'btn-outline-primary' : 'btn-outline-secondary' ?> btn-sm" target="_blank" href="pages/job-order.php?id=<?= (int) $req['id'] ?>" title="View job order"><i class="bi bi-printer"></i></a>
                           <?php endif; ?>
                           <?php if ($status === 'Ready for Fulfillment'): ?>
-                            <a class="btn btn-outline-primary btn-sm" target="_blank" href="pages/job-order.php?id=<?= (int) $req['id'] ?>" title="Print job order"><i class="bi bi-printer"></i></a>
                             <?php if (can_fulfill($req, $userId)): ?>
-                              <form method="post" class="d-inline confirm-form" data-icon="bi-box-seam text-success" data-title="Mark as fulfilled?" data-message="<?= h($req['req_number']) ?> will be marked fulfilled and its items moved to <?= h($req['use_location']) ?>." data-confirm="Mark fulfilled" data-style="btn-success"><input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>"><input type="hidden" name="id" value="<?= (int) $req['id'] ?>"><button class="btn btn-outline-success btn-sm" name="action" value="fulfill" title="Mark fulfilled"><i class="bi bi-box-seam"></i></button></form>
+                              <form method="post" class="d-inline confirm-form" data-icon="bi-box-seam text-success" data-title="Mark as fulfilled?" data-message="<?= h($req['req_number']) ?> <?= !empty($req['is_offsite']) ? 'will be handed to ' . h($req['requester']) . ' for ' . h($req['destination']) . ' and marked fulfilled. A gate pass will be generated for Security.' : 'will be marked fulfilled and its items moved to ' . h($req['use_location']) . '.' ?>" data-confirm="Mark fulfilled" data-style="btn-success"><input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>"><input type="hidden" name="id" value="<?= (int) $req['id'] ?>"><button class="btn btn-outline-success btn-sm" name="action" value="fulfill" title="Mark fulfilled"><i class="bi bi-box-seam"></i></button></form>
                             <?php endif; ?>
-                          <?php elseif ($status === 'Fulfilled'): ?>
-                            <a class="btn btn-outline-secondary btn-sm" target="_blank" href="pages/job-order.php?id=<?= (int) $req['id'] ?>" title="View job order"><i class="bi bi-printer"></i></a>
                           <?php endif; ?>
                           <?php if (in_array($status, ['Pending Approval', 'Pending Custodian'], true) && ((int) $req['requester_id'] === $userId || current_role() === 'admin')): ?>
                             <form method="post" class="d-inline confirm-form" data-icon="bi-slash-circle text-danger" data-title="Cancel this requisition?" data-message="<?= h($req['req_number']) ?> will be cancelled. This can't be undone." data-confirm="Cancel requisition" data-style="btn-danger"><input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>"><input type="hidden" name="id" value="<?= (int) $req['id'] ?>"><button class="btn btn-outline-secondary btn-sm" name="action" value="cancel" title="Cancel"><i class="bi bi-slash-circle"></i></button></form>
@@ -813,6 +901,7 @@ include __DIR__ . '/../includes/navbar.php';
               <div class="modal-body bg-light">
                 <div class="row g-4">
                   <div class="col-lg-8">
+                    <p class="small text-muted"><i class="bi bi-info-circle me-1"></i>Items may be requested even if stock is insufficient. Any shortage is referred to Procurement after approval.</p>
                     <div class="input-group mb-2">
                       <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
                       <input type="search" class="form-control" id="shopSearch" placeholder="Search items..." autocomplete="off">
@@ -829,7 +918,7 @@ include __DIR__ . '/../includes/navbar.php';
                         <?php foreach ($items as $item): ?>
                           <?php
                             $categoryKey = strtolower((string) $item['category']);
-                            $tileIcon = str_contains($categoryKey, 'furniture') ? 'bi-lamp' : (str_contains($categoryKey, 'fixture') ? 'bi-lightbulb' : (str_contains($categoryKey, 'equipment') ? 'bi-pc-display' : 'bi-box-seam'));
+                            $tileIcon = category_icon((string) $item['category']);
                           ?>
                           <div class="col shop-tile" data-name="<?= h($item['asset_name']) ?>" data-category="<?= h($item['category']) ?>" data-stock="<?= (int) $item['available'] ?>">
                             <div class="card h-100 shadow-sm border-2 shop-card" role="button" tabindex="0">
@@ -842,7 +931,7 @@ include __DIR__ . '/../includes/navbar.php';
                                 <div class="fw-semibold small lh-sm mb-1"><?= h($item['asset_name']) ?></div>
                                 <div class="small text-muted mb-2"><?= h($item['category']) ?></div>
                                 <div class="mt-auto d-flex justify-content-between align-items-center">
-                                  <span class="badge bg-success-subtle text-success-emphasis"><?= (int) $item['available'] ?> in stock</span>
+                                  <span class="badge <?= (int) $item['available'] > 0 ? 'bg-success-subtle text-success-emphasis' : 'bg-warning-subtle text-warning-emphasis' ?>"><?= (int) $item['available'] ?> available</span>
                                   <span class="small text-primary fw-semibold shop-action"><i class="bi bi-plus-circle"></i> Add</span>
                                 </div>
                               </div>
@@ -850,53 +939,89 @@ include __DIR__ . '/../includes/navbar.php';
                           </div>
                         <?php endforeach; ?>
                       </div>
-                      <div class="text-center text-muted py-5 <?= $items ? 'd-none' : '' ?>" id="shopEmpty"><?= $items ? 'No items match your search.' : 'No items are currently available from stock.' ?></div>
+                      <div class="text-center text-muted py-5 <?= $items ? 'd-none' : '' ?>" id="shopEmpty"><?= $items ? 'No items match your search.' : 'No items are available in the catalog.' ?></div>
                     </div>
                   </div>
 
                   <div class="col-lg-4">
-                    <div class="card shadow-sm">
+                    <div class="card shadow-sm req-side">
                       <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
                         <span><i class="bi bi-cart3"></i> Your request</span>
                         <span class="badge bg-primary rounded-pill" id="cartCount">0</span>
                       </div>
                       <div class="card-body">
                         <div id="cartList" style="max-height:26vh;overflow-y:auto"></div>
-                        <div class="text-muted small text-center py-3" id="cartEmpty">Click an item to add it to your request.</div>
+                        <div class="text-muted small text-center py-3" id="cartEmpty">Pick items</div>
                         <div class="d-flex justify-content-between fw-semibold border-top pt-2 mt-2 mb-3"><span>Total quantity</span><span id="cartTotal">0</span></div>
-                        <div class="mb-3 position-relative">
-                          <label class="form-label fw-semibold small mb-1" for="reqLocationText"><i class="bi bi-geo-alt-fill text-primary me-1"></i>Where it will be used</label>
-                          <?php $locDepartments = array_values(array_unique(array_column($locations, 'department'))); ?>
-                          <div class="d-flex flex-wrap gap-1 mb-2" id="reqLocDepts">
-                            <button type="button" class="btn btn-sm py-0 px-2 rounded-pill btn-primary" data-dept="">All</button>
-                            <?php foreach ($locDepartments as $locDept): ?>
-                              <button type="button" class="btn btn-sm py-0 px-2 rounded-pill btn-outline-secondary" data-dept="<?= h($locDept) ?>"><?= h($locDept) ?></button>
-                            <?php endforeach; ?>
+
+                        <div class="req-sec">
+                          <div class="btn-group btn-group-sm w-100" role="group" aria-label="Where will the items be used">
+                            <input type="radio" class="btn-check" name="trip_type" id="tripCampus" value="campus" checked>
+                            <label class="btn btn-outline-primary" for="tripCampus"><i class="bi bi-building me-1"></i>On campus</label>
+                            <input type="radio" class="btn-check" name="trip_type" id="tripOffsite" value="offsite">
+                            <label class="btn btn-outline-primary" for="tripOffsite"><i class="bi bi-box-arrow-up-right me-1"></i>Off campus</label>
                           </div>
-                          <div class="input-group input-group-sm">
-                            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
-                            <input type="text" class="form-control" id="reqLocationText" placeholder="Search room, building or department..." autocomplete="off" required>
-                            <button type="button" class="btn btn-outline-secondary d-none" id="reqLocationClear" title="Clear location" aria-label="Clear location"><i class="bi bi-x-lg"></i></button>
+                        </div>
+
+                        <div class="req-sec d-none" id="reqOffsiteSection">
+                          <div class="req-sec-title"><span class="req-ico"><i class="bi bi-signpost-2-fill"></i></span><label for="reqDestination">Destination</label></div>
+                          <input class="form-control form-control-sm" id="reqDestination" name="destination" maxlength="130" placeholder="e.g. City Convention Center">
+                          <div class="req-hours mt-1 mb-0"><i class="bi bi-shield-check me-1"></i>A gate pass is issued on release.</div>
+                        </div>
+
+                        <div class="req-sec position-relative" id="reqCampusSection">
+                          <div class="req-sec-title"><span class="req-ico"><i class="bi bi-geo-alt-fill"></i></span><label for="reqLocationText">Location</label></div>
+                          <div class="input-group input-group-sm" id="reqLocationInput">
+                            <input type="text" class="form-control" id="reqLocationText" placeholder="Search room" autocomplete="off" required>
+                            <button type="button" class="btn btn-outline-secondary d-none" id="reqLocationClear" title="Clear" aria-label="Clear location"><i class="bi bi-x-lg"></i></button>
+                          </div>
+                          <div class="req-loc-chosen d-none" id="reqLocationChosen">
+                            <div class="lh-sm"><div class="fw-semibold" id="reqLocRoom"></div><div class="text-muted small" id="reqLocWhere"></div></div>
+                            <button type="button" class="btn btn-sm btn-link p-0 text-secondary" id="reqLocationChange" title="Change" aria-label="Change location"><i class="bi bi-pencil"></i></button>
                           </div>
                           <input type="hidden" name="location_id" id="reqLocation">
                           <div class="list-group position-absolute w-100 shadow d-none" id="reqLocationList" style="z-index:1060;max-height:220px;overflow-y:auto"></div>
-                          <div class="small text-success mt-1 d-none" id="reqLocationOk"><i class="bi bi-check-circle-fill me-1"></i><span></span></div>
                         </div>
-                        <div class="mb-3">
-                          <label class="form-label fw-semibold small mb-1"><i class="bi bi-calendar-event text-primary me-1"></i>Active period</label>
-                          <div class="row g-2">
-                            <div class="col-6"><div class="form-text mt-0 mb-1">Active from</div><input type="datetime-local" class="form-control form-control-sm" id="reqActiveFrom" name="borrow_from" min="<?= date('Y-m-d\TH:i') ?>" required></div>
-                            <div class="col-6"><div class="form-text mt-0 mb-1">to</div><input type="datetime-local" class="form-control form-control-sm" id="reqBorrowUntil" name="borrow_until" min="<?= date('Y-m-d\TH:i') ?>" required></div>
+
+                        <div class="req-sec">
+                          <div class="req-sec-title"><span class="req-ico"><i class="bi bi-calendar-event-fill"></i></span><span>When</span></div>
+                          <div class="req-hours"><i class="bi bi-clock me-1"></i>School hours: <?= h(school_hours_label($schoolHours['open'])) ?> – <?= h(school_hours_label($schoolHours['close'])) ?></div>
+                          <div class="d-flex flex-wrap gap-1 mb-2" id="reqBorrowQuick">
+                            <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 rounded-pill" data-days="0">Today</button>
+                            <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 rounded-pill" data-days="1">Tomorrow</button>
+                            <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 rounded-pill" data-days="7">1 week</button>
                           </div>
-                          <div class="d-flex flex-wrap gap-1 mt-2" id="reqBorrowQuick">
-                            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 rounded-pill" data-days="0">Today</button>
-                            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 rounded-pill" data-days="1">Tomorrow</button>
-                            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 rounded-pill" data-days="7">1 week</button>
+                          <div class="req-when">
+                            <span class="req-when-tag">From</span>
+                            <input type="date" class="form-control form-control-sm" id="reqStartDate" aria-label="Start date" required>
+                            <select class="form-select form-select-sm" id="reqStartTime" aria-label="Start time" required></select>
                           </div>
+                          <div class="req-when">
+                            <span class="req-when-tag">To</span>
+                            <input type="date" class="form-control form-control-sm" id="reqEndDate" aria-label="End date" required>
+                            <select class="form-select form-select-sm" id="reqEndTime" aria-label="End time" required></select>
+                          </div>
+                          <div class="small mt-1 text-danger" id="reqPeriodSummary"></div>
+                          <input type="hidden" id="reqActiveFrom" name="borrow_from">
+                          <input type="hidden" id="reqBorrowUntil" name="borrow_until">
                         </div>
-                        <div><label class="form-label fw-semibold small mb-1" for="reqPurpose">Purpose <span class="text-muted fw-normal">(optional)</span></label><input class="form-control form-control-sm" id="reqPurpose" name="purpose" maxlength="255"></div>
+
+                        <div class="req-sec mb-0">
+                          <div class="req-sec-title"><span class="req-ico"><i class="bi bi-chat-left-text-fill"></i></span><label for="reqPurpose">Purpose</label></div>
+                          <input class="form-control form-control-sm" id="reqPurpose" name="purpose" maxlength="255" placeholder="Optional">
+                        </div>
                       </div>
                     </div>
+                    <style>
+                      .req-sec { margin-bottom: 1rem; }
+                      .req-sec-title { display: flex; align-items: center; gap: .4rem; margin-bottom: .4rem; color: #012970; font-size: .85rem; font-weight: 600; }
+                      .req-sec-title label { margin: 0; }
+                      .req-ico { color: #4154f1; }
+                      .req-hours { margin-bottom: .5rem; color: #6c757d; font-size: .75rem; }
+                      .req-when { display: grid; grid-template-columns: 2.6rem 1fr 6.5rem; align-items: center; gap: .4rem; margin-bottom: .4rem; }
+                      .req-when-tag { color: #6c757d; font-size: .75rem; font-weight: 600; }
+                      .req-loc-chosen { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem .75rem; border: 1px solid #198754; border-radius: .375rem; background: #fff; }
+                    </style>
                   </div>
                 </div>
               </div>
@@ -912,9 +1037,28 @@ include __DIR__ . '/../includes/navbar.php';
 
   <script src="assets/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
   <script src="assets/js/main.js"></script>
-  <script src="assets/js/table-sort.js"></script>
+  <script src="assets/js/table-sort.js?v=<?= filemtime(__DIR__ . '/../assets/js/table-sort.js') ?>"></script>
+  <script src="assets/js/table-pagination.js?v=<?= filemtime(__DIR__ . '/../assets/js/table-pagination.js') ?>"></script>
   <script>
     (() => {
+      document.querySelectorAll('.review-line-form').forEach((form) => {
+        const note = form.elements.note;
+        const clearError = () => {
+          note.classList.remove('is-invalid');
+          note.removeAttribute('aria-invalid');
+        };
+        note.addEventListener('input', clearError);
+        form.addEventListener('submit', (e) => {
+          if (e.submitter && e.submitter.value === 'reject' && !note.value.trim()) {
+            e.preventDefault();
+            note.classList.add('is-invalid');
+            note.setAttribute('aria-invalid', 'true');
+            note.focus();
+          } else {
+            clearError();
+          }
+        });
+      });
       const confirmEl = document.getElementById('confirmModal');
       if (confirmEl) {
         const confirmModal = new bootstrap.Modal(confirmEl);
@@ -945,9 +1089,6 @@ include __DIR__ . '/../includes/navbar.php';
         const locId = document.getElementById('reqLocation');
         const locBox = document.getElementById('reqLocationList');
         const locClear = document.getElementById('reqLocationClear');
-        const locOk = document.getElementById('reqLocationOk');
-        const locDepts = document.getElementById('reqLocDepts');
-        let locDept = '';
         let locActive = -1;
         const syncLocation = () => {
           const match = locations.find((l) => l.text.toLowerCase() === locInput.value.trim().toLowerCase());
@@ -955,15 +1096,19 @@ include __DIR__ . '/../includes/navbar.php';
           locInput.setCustomValidity(locInput.value.trim() !== '' && !match ? 'Choose a location from the list.' : '');
           locInput.classList.toggle('is-valid', !!match);
           locClear.classList.toggle('d-none', locInput.value === '');
-          locOk.classList.toggle('d-none', !match);
-          if (match) locOk.querySelector('span').textContent = match.text;
+          document.getElementById('reqLocationInput').classList.toggle('d-none', !!match);
+          document.getElementById('reqLocationChosen').classList.toggle('d-none', !match);
+          if (match) {
+            document.getElementById('reqLocRoom').textContent = 'Room ' + match.room;
+            document.getElementById('reqLocWhere').textContent = match.dept + ' · ' + match.building;
+          }
         };
         const showLocations = () => {
           const term = locInput.value.trim().toLowerCase();
-          const matches = locations.filter((l) => (!locDept || l.dept === locDept) && l.text.toLowerCase().includes(term)).slice(0, 50);
+          const matches = locations.filter((l) => l.text.toLowerCase().includes(term)).slice(0, 50);
           locBox.innerHTML = '';
           locActive = -1;
-          if (!matches.length) locBox.innerHTML = '<div class="list-group-item small text-muted">No matching locations</div>';
+          if (!matches.length) locBox.innerHTML = '<div class="list-group-item small text-muted">No results</div>';
           matches.forEach((l) => {
             const row = document.createElement('button');
             row.type = 'button';
@@ -979,18 +1124,7 @@ include __DIR__ . '/../includes/navbar.php';
         };
         const pickLocation = (text) => { locInput.value = text; locBox.classList.add('d-none'); syncLocation(); };
         locClear.addEventListener('click', () => { locInput.value = ''; syncLocation(); locInput.focus(); showLocations(); });
-        locDepts.addEventListener('click', (e) => {
-          const chip = e.target.closest('button[data-dept]');
-          if (!chip) return;
-          locDept = chip.dataset.dept;
-          locDepts.querySelectorAll('button').forEach((b) => {
-            const active = b === chip;
-            b.classList.toggle('btn-primary', active);
-            b.classList.toggle('btn-outline-secondary', !active);
-          });
-          locInput.focus();
-          showLocations();
-        });
+        document.getElementById('reqLocationChange').addEventListener('click', () => { locInput.value = ''; syncLocation(); locInput.focus(); showLocations(); });
         locInput.addEventListener('focus', showLocations);
         locInput.addEventListener('input', () => { syncLocation(); showLocations(); });
         locBox.addEventListener('mousedown', (e) => {
@@ -1013,17 +1147,29 @@ include __DIR__ . '/../includes/navbar.php';
             locBox.classList.add('d-none');
           }
         });
-        document.addEventListener('click', (e) => { if (e.target !== locInput && !e.target.closest('#reqLocDepts, #reqLocationClear')) locBox.classList.add('d-none'); });
+        document.addEventListener('click', (e) => { if (e.target !== locInput && !e.target.closest('#reqLocationClear, #reqLocationChange')) locBox.classList.add('d-none'); });
         document.getElementById('requestModal').addEventListener('show.bs.modal', () => {
           locInput.value = '';
-          locDept = '';
-          locDepts.querySelectorAll('button').forEach((b) => {
-            const active = b.dataset.dept === '';
-            b.classList.toggle('btn-primary', active);
-            b.classList.toggle('btn-outline-secondary', !active);
-          });
           locBox.classList.add('d-none');
           syncLocation();
+        });
+      }
+      const tripRadios = document.querySelectorAll('input[name="trip_type"]');
+      if (tripRadios.length && locInput) {
+        const destInput = document.getElementById('reqDestination');
+        const applyTrip = () => {
+          const off = document.getElementById('tripOffsite').checked;
+          document.getElementById('reqCampusSection').classList.toggle('d-none', off);
+          document.getElementById('reqOffsiteSection').classList.toggle('d-none', !off);
+          destInput.required = off;
+          locInput.required = !off;
+          if (off) { locInput.value = ''; locInput.setCustomValidity(''); }
+          else destInput.value = '';
+        };
+        tripRadios.forEach((r) => r.addEventListener('change', applyTrip));
+        document.getElementById('requestModal').addEventListener('show.bs.modal', () => {
+          document.getElementById('tripCampus').checked = true;
+          applyTrip();
         });
       }
       const shopGrid = document.getElementById('shopGrid');
@@ -1053,7 +1199,6 @@ include __DIR__ . '/../includes/navbar.php';
           cartInputs.innerHTML = '';
           cart.forEach((qty, name) => {
             total += qty;
-            const stock = parseInt(tiles.find((t) => t.dataset.name === name).dataset.stock, 10);
             const row = document.createElement('div');
             row.className = 'd-flex align-items-center gap-2 mb-2 cart-row';
             row.dataset.name = name;
@@ -1065,8 +1210,9 @@ include __DIR__ . '/../includes/navbar.php';
               + '<button type="button" class="btn btn-sm btn-link text-danger p-0" data-remove="1" aria-label="Remove"><i class="bi bi-trash"></i></button>';
             row.firstChild.textContent = name;
             const input = row.querySelector('.cart-qty');
-            input.max = stock;
+            input.max = 1000000;
             input.value = qty;
+            row.querySelector('[data-step="1"]').disabled = qty >= 1000000;
             cartList.appendChild(row);
             const n = document.createElement('input');
             n.type = 'hidden'; n.name = 'item_name[]'; n.value = name;
@@ -1084,7 +1230,7 @@ include __DIR__ . '/../includes/navbar.php';
             badge.classList.toggle('d-none', qty === 0);
             badge.textContent = `×${qty}`;
             const action = t.querySelector('.shop-action');
-            const maxed = qty >= parseInt(t.dataset.stock, 10);
+            const maxed = qty >= 1000000;
             action.innerHTML = qty === 0 ? '<i class="bi bi-plus-circle"></i> Add' : (maxed ? '<i class="bi bi-check-circle-fill"></i> Max' : '<i class="bi bi-plus-circle"></i> Add more');
           });
           document.getElementById('cartCount').textContent = cart.size;
@@ -1094,9 +1240,7 @@ include __DIR__ . '/../includes/navbar.php';
         };
 
         const setQty = (name, qty) => {
-          const tile = tiles.find((t) => t.dataset.name === name);
-          const stock = parseInt(tile.dataset.stock, 10);
-          if (!Number.isFinite(qty) || qty < 1) { cart.delete(name); } else { cart.set(name, Math.min(qty, stock)); }
+          if (!Number.isFinite(qty) || qty < 1) { cart.delete(name); } else { cart.set(name, qty); }
           render();
         };
 
@@ -1104,12 +1248,13 @@ include __DIR__ . '/../includes/navbar.php';
           const tile = e.target.closest('.shop-tile');
           if (!tile) return;
           if (e.target.closest('.shop-remove')) { e.stopPropagation(); setQty(tile.dataset.name, 0); return; }
+          if ((cart.get(tile.dataset.name) || 0) >= 1000000) return;
           setQty(tile.dataset.name, (cart.get(tile.dataset.name) || 0) + 1);
         });
         shopGrid.addEventListener('keydown', (e) => {
           const tile = e.target.closest('.shop-tile');
           if (!tile || e.target.closest('.shop-remove')) return;
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setQty(tile.dataset.name, (cart.get(tile.dataset.name) || 0) + 1); }
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if ((cart.get(tile.dataset.name) || 0) < 1000000) setQty(tile.dataset.name, (cart.get(tile.dataset.name) || 0) + 1); }
           else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); setQty(tile.dataset.name, 0); }
         });
         cartList.addEventListener('click', (e) => {
@@ -1145,45 +1290,89 @@ include __DIR__ . '/../includes/navbar.php';
           render();
         });
       }
-      const borrowInput = document.getElementById('reqBorrowUntil');
-      const fromInput = document.getElementById('reqActiveFrom');
-      if (borrowInput && fromInput) {
+      const fromHidden = document.getElementById('reqActiveFrom');
+      const untilHidden = document.getElementById('reqBorrowUntil');
+      if (fromHidden && untilHidden) {
         const pad = (n) => String(n).padStart(2, '0');
-        const stamp = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-        const setMin = () => { const now = new Date(); fromInput.min = stamp(now); borrowInput.min = fromInput.value || stamp(now); };
+        const dateStr = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+        const toMin = (hhmm) => parseInt(hhmm.slice(0, 2), 10) * 60 + parseInt(hhmm.slice(3), 10);
+        const hhmm = (m) => pad(Math.floor(m / 60)) + ':' + pad(m % 60);
+        const label = (m) => { const h = Math.floor(m / 60); return ((h + 11) % 12 + 1) + ':' + pad(m % 60) + ' ' + (h < 12 ? 'AM' : 'PM'); };
+        const openMin = toMin(<?= json_encode($schoolHours['open']) ?>);
+        const closeMin = toMin(<?= json_encode($schoolHours['close']) ?>);
+        const slots = [];
+        for (let m = openMin; m <= closeMin; m += 30) slots.push(m);
+        if (slots[slots.length - 1] !== closeMin) slots.push(closeMin);
+
+        const startDate = document.getElementById('reqStartDate');
+        const startTime = document.getElementById('reqStartTime');
+        const endDate = document.getElementById('reqEndDate');
+        const endTime = document.getElementById('reqEndTime');
+        const summary = document.getElementById('reqPeriodSummary');
+        const nowMin = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
+
+        const fillTimes = (select, date) => {
+          const keep = select.value;
+          const today = date === dateStr(new Date());
+          select.replaceChildren(new Option('Time', ''));
+          slots.forEach((m) => {
+            const option = new Option(label(m), hhmm(m));
+            option.disabled = today && m < nowMin();
+            select.appendChild(option);
+          });
+          const kept = [...select.options].find((o) => o.value === keep && !o.disabled);
+          select.value = kept ? keep : '';
+        };
+
+        const update = () => {
+          const today = dateStr(new Date());
+          startDate.min = today;
+          endDate.min = startDate.value || today;
+          fillTimes(startTime, startDate.value);
+          fillTimes(endTime, endDate.value);
+          const from = startDate.value && startTime.value ? startDate.value + 'T' + startTime.value : '';
+          const until = endDate.value && endTime.value ? endDate.value + 'T' + endTime.value : '';
+          fromHidden.value = from;
+          untilHidden.value = until;
+          endTime.setCustomValidity(from && until && until <= from ? 'The end must be after the start.' : '');
+          if (from && until && until > from) {
+            summary.textContent = '';
+          } else if (from && until) {
+            summary.textContent = 'End must be after start.';
+          } else {
+            summary.textContent = '';
+          }
+        };
+
+        [startDate, endDate].forEach((input) => input.addEventListener('change', () => {
+          if (input === startDate && startDate.value && (!endDate.value || endDate.value < startDate.value)) endDate.value = startDate.value;
+          update();
+        }));
+        [startTime, endTime].forEach((input) => input.addEventListener('change', update));
+
         document.getElementById('reqBorrowQuick').addEventListener('click', (e) => {
           const chip = e.target.closest('button[data-days]');
           if (!chip) return;
           const start = new Date();
-          start.setMinutes(Math.ceil(start.getMinutes() / 5) * 5, 0, 0);
+          let startM = slots.find((m) => m >= Math.ceil(nowMin() / 30) * 30);
+          if (startM === undefined) { start.setDate(start.getDate() + 1); startM = slots[0]; }
           const end = new Date(start);
           end.setDate(end.getDate() + parseInt(chip.dataset.days, 10));
-          end.setHours(17, 0, 0, 0);
-          if (end <= start) end.setTime(start.getTime() + 3600000);
-          fromInput.value = stamp(start);
-          borrowInput.value = stamp(end);
-          setMin();
+          const endM = [...slots].reverse().find((m) => m <= Math.min(17 * 60, closeMin)) ?? closeMin;
+          startDate.value = dateStr(start);
+          endDate.value = dateStr(end);
+          update();
+          startTime.value = hhmm(startM);
+          endTime.value = hhmm(Math.max(endM, startDate.value === endDate.value ? Math.min(startM + 30, closeMin) : endM));
+          update();
         });
-        fromInput.addEventListener('change', () => { setMin(); if (borrowInput.value && borrowInput.value < fromInput.value) borrowInput.value = fromInput.value; });
-        document.getElementById('requestModal').addEventListener('show.bs.modal', () => { fromInput.value = ''; borrowInput.value = ''; setMin(); });
-      }
-      const reqSearch = document.getElementById('reqSearch');
-      const reqRows = [...document.querySelectorAll('#reqTable tbody tr')].filter((r) => r.cells.length > 1);
-      if (reqSearch && reqRows.length) {
-        const noMatch = document.createElement('tr');
-        noMatch.hidden = true;
-        noMatch.innerHTML = '<td colspan="6" class="text-center text-muted py-4">No requisitions match your search.</td>';
-        reqRows[0].parentNode.appendChild(noMatch);
-        reqSearch.addEventListener('input', () => {
-          const terms = reqSearch.value.toLowerCase().split(/\s+/).filter(Boolean);
-          let shown = 0;
-          reqRows.forEach((row) => {
-            const text = [...row.cells].slice(0, -1).map((c) => c.textContent).join(' ').toLowerCase();
-            row.hidden = !terms.every((term) => text.includes(term));
-            if (!row.hidden) shown++;
-          });
-          noMatch.hidden = shown > 0;
+
+        document.getElementById('requestModal').addEventListener('show.bs.modal', () => {
+          [startDate, endDate].forEach((i) => { i.value = ''; });
+          [startTime, endTime].forEach((i) => { i.value = ''; });
+          update();
         });
+        update();
       }
     })();
   </script>

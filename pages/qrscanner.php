@@ -12,7 +12,7 @@ $csrfToken = csrf_token();
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
 
-  <title>QR Scanner - NiceAdmin Template</title>
+  <title>QR Scanner - PMQTS</title>
   <meta content="" name="description">
   <meta content="" name="keywords">
 
@@ -247,6 +247,7 @@ $csrfToken = csrf_token();
   <script src="assets/vendor/php-email-form/validate.js"></script>
 
   <!-- Template Main JS File -->
+  <script src="assets/js/app-dialogs.js"></script>
   <script src="assets/js/main.js"></script>
 
   <!-- QR Scanner Logic Script -->
@@ -390,7 +391,7 @@ $csrfToken = csrf_token();
       if (file && (file.type === "image/jpeg" || file.type === "image/png")) {
         processImageFile(file);
       } else {
-        alert("Please upload a valid JPG or PNG image.");
+        appAlert("Please upload a valid JPG or PNG image.", "Unsupported file");
       }
     });
 

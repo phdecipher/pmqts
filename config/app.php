@@ -87,6 +87,7 @@ const ROLE_ACCESS = [
     'joborders' => ['property_custodian', 'maintenance_personnel'],
     'procurement' => ['property_custodian', 'procurement_personnel', 'approver'],
     'requisitions' => ['teacher', 'department_head', 'approver', 'property_custodian', 'maintenance_personnel'],
+    'gatepass' => ['property_custodian', 'security_personnel'],
     'stock' => ['teacher', 'department_head', 'approver', 'property_custodian'],
     'users' => [],
 ];
@@ -182,4 +183,51 @@ function next_asset_tag(mysqli $conn): string
     }
   }
   return $prefix . str_pad((string) ($max + 1), 4, '0', STR_PAD_LEFT);
+}
+
+// Picks a Bootstrap icon for an asset from its name, falling back to its category.
+function category_icon(string $category): string
+{
+  return ['furniture' => 'bi-bookshelf', 'fixtures' => 'bi-lightbulb', 'equipment' => 'bi-tools'][strtolower(trim($category))] ?? 'bi-box-seam';
+}
+
+function asset_icon(string $name, string $category = ''): string
+{
+  $map = [
+    'bi-printer' => ['printer', 'scanner', 'copier'],
+    'bi-projector' => ['projector'],
+    'bi-router' => ['router', 'modem', 'access point'],
+    'bi-hdd-network' => ['switch', 'server', 'network'],
+    'bi-mic' => ['microphone', 'mic '],
+    'bi-speaker' => ['speaker', 'amplifier', 'sound'],
+    'bi-laptop' => ['laptop', 'notebook'],
+    'bi-pc-display' => ['computer', ' pc', 'pc ', 'desktop', 'monitor'],
+    'bi-tv' => ['television', ' tv', 'display'],
+    'bi-camera-video' => ['camera', 'cctv'],
+    'bi-snow' => ['air conditioner', 'aircon', 'airconditioner', 'a/c'],
+    'bi-fan' => ['fan', 'ventilat'],
+    'bi-lightbulb' => ['light', 'lamp', 'bulb'],
+    'bi-easel' => ['whiteboard', 'blackboard', 'board'],
+    'bi-bookshelf' => ['shelf', 'cabinet', 'locker', 'rack'],
+    'bi-person-workspace' => ['chair', 'stool', 'bench'],
+    'bi-grid-3x2' => ['table', 'desk'],
+    'bi-phone' => ['phone', 'telephone'],
+    'bi-keyboard' => ['keyboard'],
+    'bi-mouse' => ['mouse'],
+  ];
+  $haystack = ' ' . strtolower($name) . ' ';
+  foreach ($map as $icon => $keywords) {
+    foreach ($keywords as $keyword) {
+      if (str_contains($haystack, $keyword)) {
+        return $icon;
+      }
+    }
+  }
+  $category = strtolower($category);
+  return match (true) {
+    str_contains($category, 'furniture') => 'bi-bookshelf',
+    str_contains($category, 'fixture') => 'bi-lightbulb',
+    str_contains($category, 'equipment') => 'bi-tools',
+    default => 'bi-box-seam',
+  };
 }

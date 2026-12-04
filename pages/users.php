@@ -3,6 +3,7 @@ require_once __DIR__ . '/../config/app.php';
 require_login();
 require_access('users');
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../config/school-hours.php';
 
 $flash = take_flash();
 $csrfToken = csrf_token();
@@ -63,6 +64,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $statement->bind_param('si', $hash, $id);
       $statement->execute();
       set_flash('Password reset.');
+    } elseif ($action === 'school_hours') {
+      school_hours_save($conn, trim($_POST['school_open'] ?? ''), trim($_POST['school_close'] ?? ''));
+      set_flash('School hours updated.');
     } else {
       throw new InvalidArgumentException('Invalid user action.');
     }
@@ -86,12 +90,12 @@ $users = $conn->query('SELECT id, full_name, username, email, role, is_active, c
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
-  <title>User Accounts - NiceAdmin Template</title>
+  <title>User Accounts - PMQTS</title>
   <link href="assets/img/favicon.png" rel="icon">
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,500,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <script src="assets/js/responsive.js" defer></script>
 </head>
@@ -126,9 +130,22 @@ include __DIR__ . '/../includes/navbar.php';
       <?php endif; ?>
 
       <section class="section">
+        <?php $schoolHours = school_hours($conn); ?>
+        <div class="card">
+          <div class="card-body pt-3">
+            <form method="post" class="row g-2 align-items-end">
+              <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
+              <input type="hidden" name="action" value="school_hours">
+              <div class="col-12"><h5 class="card-title p-0 mb-1"><i class="bi bi-clock me-1 text-primary"></i>School hours</h5><div class="small text-muted">Requisitions and borrow requests can only be made within these hours.</div></div>
+              <div class="col-6 col-md-auto"><label class="form-label small mb-1" for="schoolOpen">Opens</label><input type="time" class="form-control" id="schoolOpen" name="school_open" value="<?= h($schoolHours['open']) ?>" required></div>
+              <div class="col-6 col-md-auto"><label class="form-label small mb-1" for="schoolClose">Closes</label><input type="time" class="form-control" id="schoolClose" name="school_close" value="<?= h($schoolHours['close']) ?>" required></div>
+              <div class="col-12 col-md-auto"><button class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>Save hours</button></div>
+            </form>
+          </div>
+        </div>
         <div class="card overflow-auto">
           <div class="card-body pt-3">
-            <table class="table table-bordered align-middle">
+            <table class="table table-bordered align-middle" data-paginate data-pagination-label="User accounts pages">
               <thead>
                 <tr>
                   <th scope="col">Full name</th>
@@ -192,7 +209,7 @@ include __DIR__ . '/../includes/navbar.php';
               <li><strong>Designated Approver</strong> – reviews and approves procurement requests.</li>
               <li><strong>Maintenance Personnel</strong> – works on the Maintenance page.</li>
               <li><strong>Procurement Personnel</strong> – handles the Procurement page.</li>
-              <li><strong>Security Personnel</strong> – scans QR codes (gate pass screens come later).</li>
+              <li><strong>Security Personnel</strong> – scans gate pass QR codes and verifies equipment leaving and returning to campus.</li>
               <li><strong>Administrator</strong> – full access, including user accounts.</li>
             </ul>
           </div>
@@ -243,7 +260,8 @@ include __DIR__ . '/../includes/navbar.php';
 
   <script src="assets/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
   <script src="assets/js/main.js"></script>
-  <script src="assets/js/table-sort.js"></script>
+  <script src="assets/js/table-sort.js?v=<?= filemtime(__DIR__ . '/../assets/js/table-sort.js') ?>"></script>
+  <script src="assets/js/table-pagination.js?v=<?= filemtime(__DIR__ . '/../assets/js/table-pagination.js') ?>"></script>
   <script>
     document.querySelectorAll('.reset-button').forEach((button) => {
       button.addEventListener('click', () => {

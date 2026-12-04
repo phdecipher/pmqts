@@ -1,7 +1,7 @@
-CREATE DATABASE IF NOT EXISTS `pmqts`
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
-USE `pmqts`;
+-- CREATE DATABASE IF NOT EXISTS `pmqts`
+--   CHARACTER SET utf8mb4
+--   COLLATE utf8mb4_unicode_ci; 
+-- USE `pmqts`;
 
 CREATE TABLE IF NOT EXISTS `tbl_users` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -60,7 +60,10 @@ CREATE TABLE IF NOT EXISTS `tbl_inventory` (
     ON UPDATE CASCADE ON DELETE SET NULL,
   CONSTRAINT `fk_inventory_approver`
     FOREIGN KEY (`approver_id`) REFERENCES `tbl_users` (`id`)
-    ON UPDATE CASCADE ON DELETE SET NULL (
+    ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `tbl_custodian_history` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `inventory_id` INT UNSIGNED NOT NULL,
   `custodian_id` INT UNSIGNED NULL,
@@ -92,6 +95,37 @@ CREATE TABLE IF NOT EXISTS `tbl_procurement` (
   KEY `idx_procurement_status` (`status`),
   KEY `idx_procurement_created_at` (`created_at`),
   KEY `idx_procurement_requisition` (`requisition_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `tbl_procurement_quotations` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `procurement_id` INT UNSIGNED NOT NULL,
+  `supplier_name` VARCHAR(180) NOT NULL,
+  `unit_price` DECIMAL(12,2) NOT NULL,
+  `source_url` VARCHAR(2048) NULL,
+  `notes` VARCHAR(500) NULL,
+  `created_by` INT UNSIGNED NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `selected_by` INT UNSIGNED NULL,
+  `selected_at` DATETIME NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_procurement_quotations_request` (`procurement_id`),
+  CONSTRAINT `fk_procurement_quotation_request` FOREIGN KEY (`procurement_id`) REFERENCES `tbl_procurement` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_procurement_quotation_creator` FOREIGN KEY (`created_by`) REFERENCES `tbl_users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_procurement_quotation_selector` FOREIGN KEY (`selected_by`) REFERENCES `tbl_users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `tbl_supplier_search_cache` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `item_key` BINARY(32) NOT NULL,
+  `finding_key` BINARY(32) NOT NULL,
+  `finding_json` MEDIUMTEXT NOT NULL,
+  `summary` MEDIUMTEXT NOT NULL,
+  `citations_json` MEDIUMTEXT NOT NULL,
+  `suggestions_json` MEDIUMTEXT NOT NULL,
+  `searched_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_supplier_cache_finding` (`item_key`, `finding_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `tbl_requisitions` (

@@ -1,0 +1,146 @@
+.procurement-new-request {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .65rem 1rem;
+  border: 1px solid #4052cc;
+  border-radius: .75rem;
+  background: linear-gradient(135deg, #5869e8, #394dc5);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 .35rem .8rem rgba(57, 77, 197, .2);
+}
+.procurement-new-request:hover { background: #394dc5; color: #fff; }
+.procurement-new-request:focus-visible { outline: 3px solid #283ba7; outline-offset: 3px; }
+.procurement-page .procurement-info,
+.procurement-page .procurement-requests {
+  margin-bottom: 1.25rem;
+  border: 1px solid #e3eaf5;
+  border-radius: 1.1rem;
+  box-shadow: 0 .45rem 1.5rem rgba(34, 55, 96, .06);
+}
+.procurement-info { background: linear-gradient(120deg, #fff 60%, #f1f4ff); }
+.procurement-page .procurement-info .card-body { display: flex; align-items: flex-start; gap: 1rem; padding: 1.25rem 1.4rem; }
+.procurement-info-icon,
+.procurement-section-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 2.8rem;
+  height: 2.8rem;
+  border-radius: .85rem;
+  background: #edf1ff;
+  color: #4154d5;
+  font-size: 1.2rem;
+}
+.procurement-info-icon { background: linear-gradient(145deg, #596aee, #384cc8); color: #fff; box-shadow: 0 .4rem .8rem rgba(65, 84, 200, .2); }
+.procurement-info h2,
+.procurement-section-heading h2 { margin: 0; color: #263b61; font-size: 1.1rem; font-weight: 700; }
+.procurement-info p,
+.procurement-section-heading p { margin: .3rem 0 0; color: #687991; font-size: .85rem; }
+.procurement-info .procurement-disclosure { margin-top: .65rem; font-size: .78rem; }
+.procurement-disclosure i,
+.procurement-estimate-note i { margin-right: .3rem; color: #6375c1; }
+.procurement-page .procurement-requests .card-body { padding: 1.4rem; }
+.procurement-section-heading { display: flex; align-items: center; gap: 1rem; }
+.procurement-count { display: inline-block; margin-left: .3rem; padding: .2rem .5rem; border-radius: 999px; background: #edf1ff; color: #4459c2; font-size: .72rem; vertical-align: middle; }
+.procurement-estimate-note { margin: 1rem 0; color: #687991; font-size: .8rem; }
+.procurement-requests .table-responsive { border: 1px solid #e3e9f4; border-radius: .85rem; }
+.procurement-table thead th { padding: .85rem 1rem; border: 0; background: #f1f4ff; color: #344773; font-size: .8rem; white-space: nowrap; }
+.procurement-table tbody td { padding: .95rem 1rem; border-color: #edf1f7; color: #40516d; font-size: .88rem; }
+.procurement-table tbody tr:hover td { background: #f8faff; }
+.procurement-table .procurement-cost { color: #273f83; font-weight: 700; white-space: nowrap; }
+.procurement-source,
+.procurement-status { display: inline-block; padding: .35rem .65rem; border-radius: 999px; font-size: .75rem; font-weight: 700; }
+.procurement-source { background: #f0f3f8; color: #586a83; }
+.procurement-status-pending { background: #fff4d8; color: #805c08; }
+.procurement-status-approved { background: #e8f7ef; color: #1b754d; }
+.procurement-status-rejected { background: #fbeaec; color: #a52834; }
+.procurement-row-actions { display: inline-flex; align-items: flex-start; gap: .45rem; white-space: nowrap; }
+.procurement-suppliers,
+.procurement-actions-button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.2rem; padding: .4rem .7rem; border: 1px solid #dce4f2; border-radius: .65rem; background: #fff; color: #4056b6; font-size: .78rem; font-weight: 700; }
+.procurement-suppliers { border-color: #dce3ff; background: #f1f4ff; }
+.procurement-suppliers:hover,
+.procurement-actions-button:hover { border-color: #a9b5ed; background: #e8edff; color: #3147ac; }
+.procurement-suppliers:focus-visible,
+.procurement-actions-button:focus-visible,
+.procurement-action-option:focus-visible { outline: 3px solid #7182f6; outline-offset: 2px; }
+.procurement-action-menu { text-align: left; }
+.procurement-actions-button { list-style: none; cursor: pointer; }
+.procurement-actions-button::-webkit-details-marker { display: none; }
+.procurement-action-chevron { font-size: .65rem; transition: transform .2s ease; }
+.procurement-action-menu[open] .procurement-action-chevron { transform: rotate(180deg); }
+.procurement-action-list { width: 12.5rem; margin-top: .45rem; padding: .35rem; border: 1px solid #e0e7f4; border-radius: .75rem; background: #fff; box-shadow: 0 .4rem 1rem rgba(34, 55, 96, .1); }
+.procurement-page section.section.procurement-menu-ready { animation: none; }
+.procurement-action-menu.is-floating .procurement-action-list { position: fixed; z-index: 1000; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); margin: 0; overflow-y: auto; }
+.procurement-action-list form { margin: 0; }
+.procurement-action-option { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .55rem .65rem; border: 0; border-radius: .5rem; background: transparent; color: #4056b6; font-size: .8rem; font-weight: 700; text-align: left; }
+.procurement-action-option:hover { background: #f1f4ff; }
+.procurement-action-option:disabled { opacity: .7; cursor: wait; }
+.procurement-action-approve { color: #1b754d; }
+.procurement-action-approve:hover { background: #effaf3; }
+.procurement-action-reject { color: #a52834; }
+.procurement-action-reject:hover { background: #fff2f3; }
+.procurement-action-divider { height: 1px; margin: .3rem .4rem; background: #edf1f7; }
+.procurement-action-note { margin: .3rem .65rem .4rem; color: #71809a; font-size: .7rem; line-height: 1.35; white-space: normal; }
+.procurement-search-backdrop { display: none; position: fixed; inset: 0; z-index: 1099; }
+.supplier-search-progress:not([hidden]) ~ .procurement-search-backdrop { display: block; }
+@media (prefers-reduced-motion: reduce) { .procurement-action-chevron { transition: none; } }
+.new-request-modal { border: 1px solid #e3eaf5; border-radius: 1.15rem; box-shadow: 0 1.25rem 3rem rgba(30, 48, 94, .2); }
+.new-request-modal .modal-header { align-items: flex-start; gap: .75rem; padding: 1.35rem 1.4rem; border-color: #e9eef8; background: linear-gradient(120deg, #fff, #f3f5ff); }
+.new-request-heading { display: flex; align-items: center; gap: .85rem; min-width: 0; }
+.new-request-heading-icon { display: grid; place-items: center; flex: 0 0 2.8rem; height: 2.8rem; border-radius: .85rem; background: linear-gradient(145deg, #596aee, #384cc8); color: #fff; font-size: 1.3rem; box-shadow: 0 .35rem .75rem rgba(65, 84, 200, .2); }
+.new-request-heading .modal-title { color: #263b61; font-weight: 700; }
+.new-request-heading p { margin: .25rem 0 0; color: #71809a; font-size: .82rem; }
+.new-request-modal .modal-body { display: grid; gap: .9rem; padding: 1.2rem 1.4rem; }
+.new-request-panel { min-width: 0; padding: 1rem; border: 1px solid #e5ebf5; border-radius: .85rem; background: #fafbff; }
+.new-request-panel-title { display: flex; align-items: center; gap: .45rem; margin: 0 0 .85rem; color: #344a70; font-size: .88rem; font-weight: 700; }
+.new-request-panel-title i { color: #6074cd; }
+.new-request-panel .form-label { margin-bottom: .35rem; color: #425675; font-size: .82rem; }
+.new-request-panel .form-control,
+.new-request-panel .form-select,
+.new-request-panel .input-group-text { min-height: 2.7rem; border-color: #d9e2f0; border-radius: .65rem; background-color: #fff; color: #263b61; }
+.new-request-panel .form-control:focus,
+.new-request-panel .form-select:focus { border-color: #8190ed; box-shadow: 0 0 0 .2rem rgba(65, 84, 241, .14); }
+#purchaseItem[hidden] { display: none; }
+.purchase-item-search { position: relative; }
+.purchase-item-control { display: flex; align-items: center; gap: .55rem; padding-left: .75rem; border: 1px solid #d9e2f0; border-radius: .7rem; background: #fff; color: #7183ac; }
+.purchase-item-control:focus-within { border-color: #8190ed; box-shadow: 0 0 0 .2rem rgba(65, 84, 241, .14); }
+.new-request-panel .purchase-item-control .form-control,
+.new-request-panel .purchase-item-control .form-control:focus { min-width: 0; padding: .5rem 0; border: 0; box-shadow: none; }
+.purchase-item-toggle { align-self: stretch; padding: 0 .85rem; border: 0; border-left: 1px solid #e8edf7; border-radius: 0 .65rem .65rem 0; background: #f7f9ff; color: #5a6eb8; }
+.purchase-item-toggle:hover { background: #edf1ff; }
+.purchase-item-options:not([hidden]) { position: absolute; z-index: 20; top: calc(100% + .4rem); left: 0; right: 0; max-height: 14rem; overflow-y: auto; padding: .35rem; border: 1px solid #e0e7f4; border-radius: .8rem; background: #fff; box-shadow: 0 .65rem 1.6rem rgba(34, 55, 96, .18); }
+.purchase-item-option { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .65rem .7rem; border-radius: .55rem; color: #344a70; font-size: .85rem; cursor: pointer; overflow-wrap: anywhere; }
+.purchase-item-option:hover, .purchase-item-option.is-active { background: #edf1ff; color: #3148b4; }
+.purchase-item-option[aria-selected="true"] { font-weight: 700; }
+.purchase-item-available { flex: 0 0 auto; color: #71809a; font-size: .72rem; white-space: nowrap; }
+.purchase-item-option.is-custom { position: sticky; bottom: 0; margin-top: .25rem; border-top: 1px solid #e3e9f7; background: #f2f5ff; color: #4056b6; font-weight: 700; }
+.purchase-item-option.is-custom:hover, .purchase-item-option.is-custom.is-active { background: #e3eaff; }
+.purchase-item-empty { padding: .8rem .7rem; color: #71809a; font-size: .8rem; }
+.new-request-panel .input-group-text { background: #eef2ff; color: #4256ba; font-weight: 700; }
+.new-request-panel .form-text { margin-top: .5rem; color: #71809a; font-size: .75rem; }
+.new-request-reminder { display: flex; align-items: flex-start; gap: .55rem; padding: .8rem .9rem; border-radius: .75rem; background: #f1f5ff; color: #5e708d; font-size: .8rem; line-height: 1.45; }
+.new-request-reminder i { color: #6074cd; }
+.new-request-modal .modal-footer { gap: .65rem; padding: 1rem 1.4rem; border-color: #e9eef8; }
+.new-request-modal .modal-footer > * { margin: 0; }
+.new-request-cancel,
+.new-request-submit { min-height: 2.7rem; padding: .6rem 1rem; border-radius: .7rem; font-size: .88rem; font-weight: 700; }
+.new-request-cancel { border: 1px solid #dce4f2; background: #fff; color: #536783; }
+.new-request-cancel:hover { background: #f5f7fc; color: #344a70; }
+.new-request-submit { border: 1px solid #4052cc; background: linear-gradient(135deg, #5869e8, #394dc5); color: #fff; }
+.new-request-submit:hover { background: #394dc5; color: #fff; }
+.new-request-cancel:focus-visible,
+.new-request-submit:focus-visible { outline: 3px solid #7182f6; outline-offset: 2px; }
+@media (max-width: 991.98px) {
+  .procurement-requests .table-responsive { border: 0; border-radius: 0; }
+  .procurement-row-actions { display: flex; flex-wrap: wrap; }
+}
+@media (max-width: 575px) {
+  .procurement-page .procurement-info .card-body,
+  .procurement-page .procurement-requests .card-body { padding: 1rem; }
+  .procurement-info-icon { flex-basis: 2.5rem; height: 2.5rem; }
+  .new-request-modal { border: 0; border-radius: 0; }
+  .new-request-modal .modal-header,
+  .new-request-modal .modal-body,
+  .new-request-modal .modal-footer { padding-left: 1rem; padding-right: 1rem; }
+}

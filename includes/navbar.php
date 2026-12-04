@@ -13,8 +13,9 @@ $navItem = static function (string $href, string $icon, string $label) use ($nav
     <li class="nav-heading">Overview</li>
     <?php
     $navItem('pages/dashboard.php', 'bi-grid', 'Dashboard');
-    $navItem('pages/requisitions.php', 'bi-clipboard-check', 'Requisitions');
+    if (can_access('requisitions')) $navItem('pages/requisitions.php', 'bi-clipboard-check', 'Requisitions');
     if (can_access('joborders')) $navItem('pages/job-orders.php', 'bi-file-earmark-text', 'Job Orders');
+    if (can_access('gatepass')) $navItem('pages/gate-security.php', 'bi-shield-check', 'Gate Pass');
     ?>
 
     <li class="nav-heading">Assets</li>

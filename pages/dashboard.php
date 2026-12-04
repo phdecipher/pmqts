@@ -128,7 +128,7 @@
     <meta content="width=device-width, initial-scale=1.0" name="viewport">
     <base href="<?= APP_BASE_URL ?>/">
 
-    <title>Dashboard - NiceAdmin Bootstrap Template</title>
+    <title>Dashboard - PMQTS</title>
     <meta content="" name="description">
     <meta content="" name="keywords">
 
@@ -184,7 +184,7 @@
         <div class="row">
 
           <?php foreach ($cards as [$title, $value, $icon, $color, $href]): ?>
-            <div class="col-xl-3 col-md-6 mb-4">
+            <div class="col-xl-   3 col-md-6 mb-4">
               <div class="card info-card h-100 mb-0">
                 <div class="card-body">
                   <h5 class="card-title text-center"><?= h($title) ?></h5>

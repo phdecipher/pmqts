@@ -60,6 +60,7 @@
         const rows = [...body.rows].filter((row) => row.cells.length === head.cells.length);
         rows.sort((r1, r2) => (ascending ? 1 : -1) * compare(cellValue(r1, index), cellValue(r2, index)));
         rows.forEach((row) => body.appendChild(row));
+        table.dispatchEvent(new Event('table:sorted'));
       });
     });
   });

@@ -48,7 +48,7 @@ $csrfToken = csrf_token();
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <base href="<?= APP_BASE_URL ?>/">
 
-  <title>pmqts</title>
+  <title>Sign in - PMQTS</title>
 
   <!-- Favicons -->
   <link href="assets/img/favicon.png" rel="icon">
