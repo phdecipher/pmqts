@@ -124,23 +124,23 @@ sequenceDiagram
 
     B->>P: GET or POST
     P->>A: require app.php
-    Note over A: Set timezone (Asia/Manila), start session,<br/>derive APP_BASE_URL, define roles + access matrix
+    Note over A: Set timezone to Asia/Manila, start the session,<br/>derive APP_BASE_URL, define roles and access matrix
     P->>A: require_login()
     A->>D: SELECT role, is_active FROM tbl_users
     Note over A: Session role is refreshed on every request
     P->>A: require_access('area')
     alt role not permitted
-        A-->>B: 403 "Your role does not have access to this page."
+        A-->>B: HTTP 403 - Your role does not have access to this page
     end
     alt request is POST
         P->>P: verify_csrf_token()
-        P->>D: BEGIN; validate; SELECT ... FOR UPDATE; write
+        P->>D: BEGIN, validate, SELECT ... FOR UPDATE, write
         D-->>P: COMMIT (or ROLLBACK on error)
         P->>P: set_flash(message)
-        P-->>B: 302 redirect (PRG)
+        P-->>B: HTTP 302 redirect (Post/Redirect/Get)
     else request is GET
         P->>D: SELECT data for the screen
-        P-->>B: HTML (Bootstrap) + page script
+        P-->>B: HTML (Bootstrap) and page script
     end
 ```
 
