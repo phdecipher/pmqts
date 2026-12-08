@@ -73,7 +73,7 @@ $headerCsrfToken = csrf_token();
       <!-- Profile Nav -->
       <li class="nav-item dropdown pe-3">
         <a class="nav-link nav-profile d-flex align-items-center pe-0" href="#" data-bs-toggle="dropdown">
-          <img src="assets/img/kween.jpg" alt="Profile" class="rounded-circle">
+          <img src="pages/profile-picture.php" alt="" class="rounded-circle" style="width: 36px; height: 36px; object-fit: cover">
           <span class="d-none d-md-block dropdown-toggle ps-2"><?= h($_SESSION['full_name'] ?? '') ?></span>
         </a>
 
@@ -84,7 +84,7 @@ $headerCsrfToken = csrf_token();
           </li>
           <li><hr class="dropdown-divider"></li>
           <li>
-            <a class="dropdown-item d-flex align-items-center" href="users-profile.html">
+            <a class="dropdown-item d-flex align-items-center" href="pages/profile.php">
               <i class="bi bi-person"></i>
               <span>My Profile</span>
             </a>

@@ -7,7 +7,7 @@ require_once __DIR__ . '/../config/gate-pass.php';
 $id = (int) filter_var($_GET['id'] ?? 0, FILTER_VALIDATE_INT);
 $pass = $id > 0 ? gate_pass_find($conn, 'requisition_id', (string) $id) : null;
 $userId = (int) $_SESSION['user_id'];
-if (!$pass || !(has_role('property_custodian', 'maintenance_personnel', 'security_personnel') || (int) $pass['requester_id'] === $userId || (int) $pass['issued_by'] === $userId)) {
+if (!$pass || !(has_role('property_custodian', 'maintenance_personnel', 'edp_personnel', 'security_personnel') || (int) $pass['requester_id'] === $userId || (int) $pass['issued_by'] === $userId)) {
   http_response_code(404);
   exit('Gate pass not found.');
 }
@@ -38,7 +38,19 @@ $period = $pass['borrow_until'] ? ($pass['borrow_from'] ? $fmt($pass['borrow_fro
     th, td { border: 1px solid #dfe6ef; padding: 8px 10px; }
     .sig { border-top: 1px solid #768399; margin-top: 48px; padding-top: 6px; text-align: center; font-size: .85rem; }
     .sig span { display: block; color: #65748b; font-size: .75rem; }
-    @media print { body { background: #fff; } .page-wrap { padding: 0; max-width: none; } .sheet { border: 0; padding: 0; } .no-print { display: none !important; } }
+    @page { size: 5.5in 8.5in; margin: .25in; }
+    @media print {
+      body { width: 5in; background: #fff; }
+      .page-wrap { width: 5in; max-width: none; margin: 0; padding: 0; }
+      .sheet { border: 1px solid #dfe6f0; border-top: 3px solid #4154f1; border-radius: 0; padding: .18in; }
+      .grid { gap: 8px 14px; padding: 10px; margin-bottom: 12px !important; }
+      #qr canvas, #qr img { width: 120px !important; height: 120px !important; }
+      .sig { margin-top: 22px; font-size: .7rem; }
+      .sig span { font-size: .62rem; }
+      table { font-size: .7rem; }
+      th, td { padding: 5px 6px; }
+      .no-print { display: none !important; }
+    }
   </style>
 </head>
 <body>

@@ -31,7 +31,7 @@ if ($search !== '') {
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,500,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <script src="assets/js/responsive.js" defer></script>
 </head>
@@ -100,7 +100,7 @@ include __DIR__ . '/../includes/navbar.php';
                   <div class="mt-auto">
                     <div class="fs-4 fw-bold lh-1"><?= $available ?></div>
                     <div class="small text-muted mb-2">available</div>
-                    <span class="badge bg-<?= $level ?>"><?= $label ?></span>
+                    <span class="badge bg-<?= $level ?> <?= $level === 'warning' ? 'text-dark' : '' ?>"><?= $label ?></span>
                   </div>
                 </div>
               </div>

@@ -36,7 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $assetRow->bind_param('i', $inventoryId);
       $assetRow->execute();
       $assetName = $assetRow->get_result()->fetch_assoc()['asset_name'] ?? 'An asset';
-      notify_role($conn, 'maintenance_personnel', 'Maintenance scheduled', "$assetName ($type) is due for maintenance on " . date('M j, Y', strtotime($dueDate)) . '.', 'pages/maintenance.php', 'bi-tools', (int) $_SESSION['user_id']);
+      notify_roles($conn, ['maintenance_personnel', 'edp_personnel'], 'Maintenance scheduled', "$assetName ($type) is due for maintenance on " . date('M j, Y', strtotime($dueDate)) . '.', 'pages/maintenance.php', 'bi-tools', (int) $_SESSION['user_id']);
       set_flash('Maintenance schedule added.');
     } elseif ($action === 'pull_out' && $id) {
       $conn->begin_transaction();
@@ -135,7 +135,7 @@ $assets = $conn->query("SELECT id, asset_name, location FROM tbl_inventory WHERE
   <link href="assets/vendor/simple-datatables/style.css" rel="stylesheet">
 
   <!-- Template Main CSS File -->
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <script src="assets/js/responsive.js" defer></script>
 

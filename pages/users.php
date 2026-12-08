@@ -204,13 +204,13 @@ include __DIR__ . '/../includes/navbar.php';
           <div class="card-body pt-3">
             <h5 class="card-title fw-bold">Roles</h5>
             <ul class="mb-0 small">
-              <li><strong>Property Custodian</strong> – manages assets, locations, QR labels, maintenance and procurement.</li>
-              <li><strong>Teacher</strong>, <strong>Office / Department Head</strong> – requesters (request screens come with the requisition workflow).</li>
-              <li><strong>Designated Approver</strong> – reviews and approves procurement requests.</li>
-              <li><strong>Maintenance Personnel</strong> – works on the Maintenance page.</li>
-              <li><strong>Procurement Personnel</strong> – handles the Procurement page.</li>
-              <li><strong>Security Personnel</strong> – scans gate pass QR codes and verifies equipment leaving and returning to campus.</li>
-              <li><strong>Administrator</strong> – full access, including user accounts.</li>
+              <li><strong>Property Custodian</strong> – assets, maintenance and procurement.</li>
+              <li><strong>Teacher</strong>, <strong>Office / Department Head</strong> – request items.</li>
+              <li><strong>Designated Approver</strong> – requisition and procurement approvals.</li>
+              <li><strong>Maintenance and EDP Personnel</strong> – handle maintenance and assigned deliveries.</li>
+              <li><strong>Procurement Personnel</strong> – purchasing.</li>
+              <li><strong>Security Personnel</strong> – gate passes.</li>
+              <li><strong>Administrator</strong> – full access.</li>
             </ul>
           </div>
         </div>
@@ -225,7 +225,7 @@ include __DIR__ . '/../includes/navbar.php';
               <div class="modal-header"><h5 class="modal-title">Add User</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
               <div class="modal-body">
                 <div class="mb-3"><label class="form-label" for="newFullName">Full name</label><input class="form-control" id="newFullName" name="full_name" maxlength="150" placeholder="e.g. Juan A. Dela Cruz" autocomplete="off" required></div>
-                <div class="mb-3"><label class="form-label" for="newUsername">Username</label><input class="form-control" id="newUsername" name="username" maxlength="80" pattern="[A-Za-z0-9_.\-]{3,80}" required><div class="form-text">Used only to sign in.</div></div>
+                <div class="mb-3"><label class="form-label" for="newUsername">Username</label><input class="form-control" id="newUsername" name="username" maxlength="80" pattern="[A-Za-z0-9_.\-]{3,80}" required></div>
                 <div class="mb-3"><label class="form-label" for="newEmail">Email</label><input type="email" class="form-control" id="newEmail" name="email" maxlength="190" required></div>
                 <div class="mb-3"><label class="form-label" for="newRole">Role</label><select class="form-select" id="newRole" name="role" required><option value="">Select role</option><?php foreach (USER_ROLES as $value => $label): ?><option value="<?= h($value) ?>"><?= h($label) ?></option><?php endforeach; ?></select></div>
                 <div class="mb-3"><label class="form-label" for="newPassword">Temporary password</label><input type="password" class="form-control" id="newPassword" name="password" minlength="12" autocomplete="new-password" required><div class="form-text">At least 12 characters.</div></div>

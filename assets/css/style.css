@@ -1345,3 +1345,75 @@ h6 {
   .table-pagination-button { transition: none; }
   .table-pagination-transition { animation: none; }
 }
+
+/* Shared form styling */
+form .form-label {
+  margin-bottom: .4rem;
+  color: #425675;
+  font-size: .88rem;
+  font-weight: 600;
+}
+form .form-control,
+form .form-select,
+.form-control[form],
+.form-select[form] {
+  border-color: #d9e2f0;
+  background-color: #fff;
+  color: #263b61;
+}
+form .form-control:not(.form-control-sm),
+form .form-select:not(.form-select-sm) {
+  min-height: 2.7rem;
+  border-radius: .65rem;
+}
+form .form-control:focus,
+form .form-select:focus,
+.form-control[form]:focus,
+.form-select[form]:focus {
+  border-color: #8190ed;
+  box-shadow: 0 0 0 .2rem rgba(65, 84, 241, .14);
+}
+form .form-control:disabled,
+form .form-control[readonly],
+form .form-select:disabled,
+.form-control[form]:disabled,
+.form-control[form][readonly],
+.form-select[form]:disabled {
+  background-color: #f3f5fa;
+}
+form .input-group-text {
+  border-color: #d9e2f0;
+  background: #f3f6ff;
+  color: #5368bc;
+}
+form .input-group > :not(:first-child) {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+form .input-group:not(.has-validation) > :not(:last-child):not(.dropdown-toggle):not(.dropdown-menu),
+form .input-group.has-validation > :nth-last-child(n+3):not(.dropdown-toggle):not(.dropdown-menu) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+form .form-text {
+  color: #65748b;
+  font-size: .8rem;
+}
+form .form-check-input:focus,
+.form-check-input[form]:focus {
+  border-color: #8190ed;
+  box-shadow: 0 0 0 .2rem rgba(65, 84, 241, .14);
+}
+.modal-content form .modal-header {
+  gap: .75rem;
+  border-color: #e9eef8;
+  background: #f8faff;
+}
+.modal-content form .modal-header .modal-title {
+  color: #012970;
+  font-weight: 700;
+}
+.modal-content form .modal-footer {
+  gap: .5rem;
+  border-color: #e9eef8;
+}

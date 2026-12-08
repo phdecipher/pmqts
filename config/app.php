@@ -76,6 +76,7 @@ const USER_ROLES = [
     'department_head' => 'Office / Department Head',
     'approver' => 'Designated Approver / Signatory',
     'maintenance_personnel' => 'Maintenance Personnel',
+    'edp_personnel' => 'EDP Personnel',
     'procurement_personnel' => 'Procurement Personnel',
     'security_personnel' => 'Security Personnel',
 ];
@@ -83,10 +84,12 @@ const USER_ROLES = [
 // Roles allowed per area. Administrators are always allowed.
 const ROLE_ACCESS = [
     'inventory' => ['property_custodian'],
-    'maintenance' => ['property_custodian', 'maintenance_personnel'],
-    'joborders' => ['property_custodian', 'maintenance_personnel'],
+    'maintenance' => ['property_custodian', 'maintenance_personnel', 'edp_personnel'],
+    'joborders' => ['property_custodian', 'maintenance_personnel', 'edp_personnel', 'teacher'],
+    'assigned_assets' => ['maintenance_personnel', 'edp_personnel'],
     'procurement' => ['property_custodian', 'procurement_personnel', 'approver'],
-    'requisitions' => ['teacher', 'department_head', 'approver', 'property_custodian', 'maintenance_personnel'],
+    'reports' => ['property_custodian'],
+    'requisitions' => ['teacher', 'department_head', 'approver', 'property_custodian', 'maintenance_personnel', 'edp_personnel'],
     'gatepass' => ['property_custodian', 'security_personnel'],
     'stock' => ['teacher', 'department_head', 'approver', 'property_custodian'],
     'users' => [],
@@ -96,7 +99,7 @@ const ROLE_ACCESS = [
 // requisitions awaiting fulfillment (fulfilling deducts the stock). A one-unit row is available
 // unless a requisition has it reserved or already took it.
 const AVAILABLE_EXPR = "CASE WHEN i.is_countable = 1
-  THEN GREATEST(CAST(COALESCE(i.quantity, 0) AS SIGNED) - COALESCE((SELECT SUM(ri.quantity) FROM tbl_requisition_items ri INNER JOIN tbl_requisitions r ON r.id = ri.requisition_id WHERE ri.inventory_id = i.id AND r.status = 'Ready for Fulfillment'), 0), 0)
+  THEN GREATEST(CAST(COALESCE(i.quantity, 0) AS SIGNED) - COALESCE((SELECT SUM(ri.quantity) FROM tbl_requisition_items ri INNER JOIN tbl_requisitions r ON r.id = ri.requisition_id WHERE ri.inventory_id = i.id AND r.status = 'Ready for Fulfillment' AND ri.fulfilled_at IS NULL), 0), 0)
   ELSE IF(EXISTS (SELECT 1 FROM tbl_requisition_items ri INNER JOIN tbl_requisitions r ON r.id = ri.requisition_id WHERE ri.inventory_id = i.id AND r.status IN ('Ready for Fulfillment', 'Fulfilled')), 0, 1) END";
 
 // Stock shown to users: a countable row shows its on-hand quantity, which only drops when a requisition
@@ -139,6 +142,14 @@ function require_access(string $area): void
         http_response_code(403);
         exit('Your role does not have access to this page.');
     }
+}
+
+function can_deliver_asset(?int $assignedUserId, int $userId): bool
+{
+    $role = current_role();
+    return $role === 'admin'
+        || ($role === 'property_custodian' && !$assignedUserId)
+        || (in_array($role, ['maintenance_personnel', 'edp_personnel'], true) && $assignedUserId === $userId);
 }
 
 // Re-reads the account so role changes and deactivation apply without waiting for a new sign-in.

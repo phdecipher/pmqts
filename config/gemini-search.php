@@ -97,7 +97,8 @@ function parse_supplier_cards(string $text): ?array
         return null;
     }
     if (!is_array($data) || !isset($data['suppliers']) || !is_array($data['suppliers'])
-        || !array_is_list($data['suppliers']) || !is_string($data['summary'] ?? null)) {
+         || array_keys($data['suppliers']) !== array_keys(array_values($data['suppliers']))
+         || !is_string($data['summary'] ?? null)) {
         return null;
     }
     $cards = [];

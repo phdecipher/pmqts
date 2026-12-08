@@ -84,6 +84,12 @@ function users_with_roles(mysqli $conn, array $roles): array
 }
 $custodianNames = users_with_roles($conn, ['property_custodian', 'admin']);
 $approverNames = users_with_roles($conn, ['approver', 'department_head']);
+$deliveryNames = users_with_roles($conn, ['maintenance_personnel', 'edp_personnel']);
+$deliveryOptions = $deliveryNames;
+foreach ($conn->query("SELECT DISTINCT u.id, u.full_name FROM tbl_users u INNER JOIN tbl_inventory i ON i.delivery_personnel_id = u.id WHERE u.is_active <> 1 OR u.role NOT IN ('maintenance_personnel', 'edp_personnel')")->fetch_all(MYSQLI_ASSOC) as $formerPersonnel) {
+  $deliveryOptions[(int) $formerPersonnel['id']] = $formerPersonnel['full_name'] . ' (inactive or role changed; reassign)';
+}
+notifications_ensure_table($conn);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   if (!verify_csrf_token($_POST['csrf_token'] ?? null)) {
@@ -95,6 +101,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   $id = filter_var($_POST['id'] ?? null, FILTER_VALIDATE_INT);
   try {
     if (in_array($action, ['save', 'update'], true)) {
+      if ($action === 'update' && !$id) {
+        throw new InvalidArgumentException('Select a valid asset to update.');
+      }
       $assetTag = $action === 'save' ? next_asset_tag($conn) : trim($_POST['asset_tag'] ?? '');
       $assetName = trim($_POST['asset_name'] ?? '');
       $category = trim($_POST['category'] ?? '');
@@ -136,37 +145,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
       $custodianId = filter_var($_POST['custodian_id'] ?? null, FILTER_VALIDATE_INT) ?: null;
       $approverId = filter_var($_POST['approver_id'] ?? null, FILTER_VALIDATE_INT) ?: null;
-      if (($custodianId && !isset($custodianNames[$custodianId])) || ($approverId && !isset($approverNames[$approverId]))) {
-        throw new InvalidArgumentException('Select a valid custodian and approver.');
+      $deliveryInput = trim((string) ($_POST['delivery_personnel_id'] ?? ''));
+      $deliveryId = $deliveryInput === '' ? null : filter_var($deliveryInput, FILTER_VALIDATE_INT);
+      if (($custodianId && !isset($custodianNames[$custodianId])) || ($approverId && !isset($approverNames[$approverId])) || ($deliveryInput !== '' && (!$deliveryId || $deliveryId < 1))) {
+        throw new InvalidArgumentException('Select a valid custodian, approver, and delivery personnel.');
       }
 
       $conn->begin_transaction();
       $previousStatus = null;
       if ($action === 'update' && $id) {
-        $previous = $conn->prepare('SELECT status FROM tbl_inventory WHERE id = ? FOR UPDATE');
+        $previous = $conn->prepare('SELECT status, delivery_personnel_id FROM tbl_inventory WHERE id = ? FOR UPDATE');
         $previous->bind_param('i', $id);
         $previous->execute();
-        $previousStatus = $previous->get_result()->fetch_assoc()['status'] ?? null;
+        $previousAsset = $previous->get_result()->fetch_assoc();
+        if (!$previousAsset) {
+          throw new InvalidArgumentException('That asset no longer exists.');
+        }
+        $previousStatus = $previousAsset['status'];
+      }
+      if ($deliveryId && !isset($deliveryNames[$deliveryId]) && ($action !== 'update' || (int) ($previousAsset['delivery_personnel_id'] ?? 0) !== $deliveryId)) {
+        throw new InvalidArgumentException('Select active Maintenance or EDP personnel for delivery.');
       }
       if ($action === 'update' && $id) {
-        $statement = $conn->prepare('UPDATE tbl_inventory SET approver_id = ?, is_countable = ?, quantity = ?, asset_tag = ?, asset_name = ?, category = ?, date_acquired = ?, acquisition_cost = ?, location = ?, location_id = ?, status = ?, disposal_method = ?, disposal_date = IF(? = \'Retired\', COALESCE(disposal_date, CURDATE()), NULL) WHERE id = ?');
-        $statement->bind_param('iiissssssisssi', $approverId, $isCountable, $quantityValue, $assetTag, $assetName, $category, $dateAcquiredValue, $costValue, $location, $locationId, $status, $disposalMethodValue, $status, $id);
+        $statement = $conn->prepare('UPDATE tbl_inventory SET delivery_personnel_id = ?, approver_id = ?, is_countable = ?, quantity = ?, asset_tag = ?, asset_name = ?, category = ?, date_acquired = ?, acquisition_cost = ?, location = ?, location_id = ?, status = ?, disposal_method = ?, disposal_date = IF(? = \'Retired\', COALESCE(disposal_date, CURDATE()), NULL) WHERE id = ?');
+        $statement->bind_param('iiiissssssisssi', $deliveryId, $approverId, $isCountable, $quantityValue, $assetTag, $assetName, $category, $dateAcquiredValue, $costValue, $location, $locationId, $status, $disposalMethodValue, $status, $id);
         $statement->execute();
         if ($custodianId) {
           assign_custodian($conn, $id, $custodianId, $custodianNames[$custodianId]);
         }
       } else {
-        $statement = $conn->prepare('INSERT INTO tbl_inventory (asset_tag, asset_name, category, date_acquired, acquisition_cost, location, location_id, status, disposal_method, disposal_date, is_countable, quantity, approver_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        $statement->bind_param('ssssssisssiii', $assetTag, $assetName, $category, $dateAcquiredValue, $costValue, $location, $locationId, $status, $disposalMethodValue, $disposalDate, $isCountable, $quantityValue, $approverId);
+        $statement = $conn->prepare('INSERT INTO tbl_inventory (asset_tag, asset_name, category, date_acquired, acquisition_cost, location, location_id, status, disposal_method, disposal_date, is_countable, quantity, approver_id, delivery_personnel_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        $statement->bind_param('ssssssisssiiii', $assetTag, $assetName, $category, $dateAcquiredValue, $costValue, $location, $locationId, $status, $disposalMethodValue, $disposalDate, $isCountable, $quantityValue, $approverId, $deliveryId);
         $statement->execute();
         $inventoryId = (int) $conn->insert_id;
         if ($custodianId) {
           assign_custodian($conn, $inventoryId, $custodianId, $custodianNames[$custodianId]);
         }
       }
+      if ((int) ($previousAsset['delivery_personnel_id'] ?? 0) !== (int) $deliveryId) {
+        $inventoryId = $action === 'update' ? (int) $id : $inventoryId;
+        if ($deliveryId) {
+          notify_user($conn, $deliveryId, 'Delivery item assigned', mb_substr($assetName, 0, 120) . ' was assigned to you for delivery. See My Assigned Items for reservations and loans.', 'pages/assigned-assets.php', 'bi-box-seam');
+        } elseif ($action === 'update') {
+          $pending = $conn->prepare("SELECT COUNT(*) FROM tbl_requisition_items ri INNER JOIN tbl_requisitions r ON r.id = ri.requisition_id WHERE ri.inventory_id = ? AND ri.fulfilled_at IS NULL AND r.status = 'Ready for Fulfillment'");
+          $pending->bind_param('i', $inventoryId);
+          $pending->execute();
+          if ((int) $pending->get_result()->fetch_row()[0] > 0) {
+            notify_role($conn, 'property_custodian', 'Unassigned delivery', mb_substr($assetName, 0, 120) . ' has an outstanding delivery and no assigned personnel.', 'pages/job-orders.php', 'bi-box-seam');
+          }
+        }
+      }
       if ($status === 'Under Maintenance') {
         if (ensure_open_maintenance($conn, $action === 'update' && $id ? (int) $id : $inventoryId)) {
-          notify_role($conn, 'maintenance_personnel', 'Maintenance needed', "$assetName was marked Under Maintenance and needs attention.", 'pages/maintenance.php', 'bi-tools', $userId);
+          notify_roles($conn, ['maintenance_personnel', 'edp_personnel'], 'Maintenance needed', "$assetName was marked Under Maintenance and needs attention.", 'pages/maintenance.php', 'bi-tools', $userId);
         }
       } elseif ($previousStatus === 'Under Maintenance' && $id) {
         $close = $conn->prepare("UPDATE tbl_maintenance SET status = 'Completed', completed_at = NOW(), notes = COALESCE(notes, 'Closed from Inventory status change.') WHERE inventory_id = ? AND status IN ('Scheduled', 'Pulled Out')");
@@ -201,8 +232,8 @@ foreach ($conn->query('SELECT id FROM tbl_inventory WHERE qr_token IS NULL')->fe
   $tokenUpdate->bind_param('si', $newToken, $missing['id']);
   $tokenUpdate->execute();
 }
-$assetColumns = 'i.id, i.asset_tag, i.qr_token, i.asset_name, i.category, i.is_countable, i.quantity, i.date_acquired, i.acquisition_cost, i.location, i.location_id, i.status, i.disposal_method, u.full_name AS custodian, i.custodian_id, i.approver_id, ap.full_name AS approver';
-$assetFrom = ' FROM tbl_inventory i LEFT JOIN tbl_users u ON u.id = i.custodian_id LEFT JOIN tbl_users ap ON ap.id = i.approver_id';
+$assetColumns = 'i.id, i.asset_tag, i.qr_token, i.asset_name, i.category, i.is_countable, i.quantity, i.date_acquired, i.acquisition_cost, i.location, i.location_id, i.status, i.disposal_method, u.full_name AS custodian, i.custodian_id, i.approver_id, ap.full_name AS approver, i.delivery_personnel_id, dp.full_name AS delivery_personnel';
+$assetFrom = ' FROM tbl_inventory i LEFT JOIN tbl_users u ON u.id = i.custodian_id LEFT JOIN tbl_users ap ON ap.id = i.approver_id LEFT JOIN tbl_users dp ON dp.id = i.delivery_personnel_id';
 $search = trim($_GET['q'] ?? '');
 if ($search !== '') {
   $like = '%' . $search . '%';
@@ -248,7 +279,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
   <link href="assets/vendor/simple-datatables/style.css" rel="stylesheet">
 
   <!-- Template Main CSS File -->
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <script src="assets/js/responsive.js" defer></script>
   <style>
@@ -468,11 +499,18 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                             <div class="fw-semibold text-truncate"><?= h($asset['custodian'] ?? 'Unassigned') ?></div>
                           </div>
                         </div>
-                        <div class="d-flex align-items-center gap-2">
+                        <div class="d-flex align-items-center gap-2 mb-2">
                           <span class="rounded-circle bg-success text-white d-inline-flex align-items-center justify-content-center flex-shrink-0" style="width:28px;height:28px"><i class="bi bi-person-check-fill"></i></span>
                           <div class="lh-sm" style="min-width:0">
                             <div class="text-muted" style="font-size:.7rem">APPROVER</div>
                             <div class="fw-semibold text-truncate"><?= h($asset['approver'] ?? 'Unassigned') ?></div>
+                          </div>
+                        </div>
+                        <div class="d-flex align-items-center gap-2">
+                          <span class="rounded-circle bg-info text-white d-inline-flex align-items-center justify-content-center flex-shrink-0" style="width:28px;height:28px"><i class="bi bi-truck"></i></span>
+                          <div class="lh-sm" style="min-width:0">
+                            <div class="text-muted" style="font-size:.7rem">DELIVERY PERSONNEL</div>
+                            <div class="fw-semibold text-truncate"><?= h($asset['delivery_personnel'] ?? 'Unassigned') ?></div>
                           </div>
                         </div>
                       </div>
@@ -504,7 +542,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                           data-acquired="<?= h($asset['date_acquired'] ?? '') ?>" data-cost="<?= h($asset['acquisition_cost'] ?? '') ?>"
                           data-countable="<?= (int) $asset['is_countable'] ?>" data-quantity="<?= h($asset['quantity'] ?? '') ?>"
                           data-location-id="<?= (int) $asset['location_id'] ?>" data-status="<?= h($asset['status']) ?>"
-                          data-disposal="<?= h($asset['disposal_method'] ?? '') ?>" data-custodian="<?= h($asset['custodian'] ?? '') ?>" data-custodian-id="<?= (int) $asset['custodian_id'] ?: '' ?>" data-approver-id="<?= (int) $asset['approver_id'] ?: '' ?>"
+                          data-disposal="<?= h($asset['disposal_method'] ?? '') ?>" data-custodian="<?= h($asset['custodian'] ?? '') ?>" data-custodian-id="<?= (int) $asset['custodian_id'] ?: '' ?>" data-approver-id="<?= (int) $asset['approver_id'] ?: '' ?>" data-delivery-id="<?= (int) $asset['delivery_personnel_id'] ?: '' ?>"
                           data-bs-toggle="modal" data-bs-target="#assetModal"><i class="bi bi-pencil-square"></i></button>
                         <form method="post" class="m-0" data-dialog-title="Delete this asset?" data-dialog-message="<?= h($asset['asset_name']) ?> and its schedules will be permanently removed." data-dialog-icon="bi-trash3 text-danger" data-dialog-confirm="Delete" data-dialog-style="btn-danger">
                           <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
@@ -536,7 +574,6 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                   <span class="rounded-circle bg-primary-subtle text-primary d-inline-flex align-items-center justify-content-center" style="width:44px;height:44px"><i class="bi bi-box-seam fs-5"></i></span>
                   <div class="lh-sm">
                     <h5 class="modal-title" id="assetModalTitle">Add Asset</h5>
-                    <div class="small text-muted">Fill in the asset details below</div>
                   </div>
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
@@ -551,8 +588,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                     </div>
                     <div class="col-md-7"><label class="form-label" for="assetName">Asset name</label><input class="form-control" id="assetName" name="asset_name" maxlength="180" placeholder="e.g. Teacher's table" required></div>
                     <div class="col-md-5"><label class="form-label" for="assetCategory">Category</label><select class="form-select" id="assetCategory" name="category" required><option value="">Select category</option><?php foreach (ASSET_CATEGORIES as $categoryOption): ?><option><?= h($categoryOption) ?></option><?php endforeach; ?></select></div>
-                    <div class="col-md-7">
-                      <label class="form-label d-block">Tracking</label>
+                    <div class="col-md-7 d-flex align-items-end">
                       <div class="form-check form-switch">
                         <input class="form-check-input" type="checkbox" id="assetCountable" name="is_countable" value="1">
                         <label class="form-check-label" for="assetCountable">Countable item <span class="text-muted small">(tracked by quantity)</span></label>
@@ -599,6 +635,9 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                     <div class="col-md-6"><label class="form-label" for="assetApproverSelect">Approver</label>
                       <select class="form-select" id="assetApproverSelect" name="approver_id"><option value="">— None —</option><?php foreach ($approverNames as $uid => $uname): ?><option value="<?= (int) $uid ?>"><?= h($uname) ?></option><?php endforeach; ?></select>
                     </div>
+                    <div class="col-md-6"><label class="form-label" for="assetDeliverySelect">Delivery personnel</label>
+                      <select class="form-select" id="assetDeliverySelect" name="delivery_personnel_id"><option value="">— Unassigned —</option><?php foreach ($deliveryOptions as $uid => $uname): ?><option value="<?= (int) $uid ?>"><?= h($uname) ?></option><?php endforeach; ?></select>
+                    </div>
                   </div>
                 </div>
 
@@ -615,7 +654,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
             <div class="modal-header border-0 pb-0">
               <div class="d-flex align-items-center gap-3">
                 <div class="qr-head-icon"><i class="bi bi-qr-code"></i></div>
-                <div><h5 class="modal-title mb-0">QR label</h5><div class="small text-muted">Scan to open this asset</div></div>
+                <div><h5 class="modal-title mb-0">QR label</h5></div>
               </div>
               <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
@@ -685,7 +724,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
                 <div class="mb-3"><label class="form-label fw-semibold">Item</label><div class="form-control bg-light" id="purchaseItemName"></div></div>
                 <div class="row g-3">
                   <div class="col-sm-5"><label class="form-label fw-semibold" for="purchaseQty">Quantity</label><input type="number" class="form-control" id="purchaseQty" name="quantity" min="1" max="1000000" step="1" value="1" required></div>
-                  <div class="col-sm-7"><label class="form-label fw-semibold" for="purchaseReason">Reason</label><select class="form-select" id="purchaseReason" name="source_trigger"><option value="Manual">Manual request</option><option value="Low Stock Alert">Low stock</option></select></div>
+                  <div class="col-sm-7"><label class="form-label fw-semibold" for="purchaseReason">Reason</label><select class="form-select" id="purchaseReason" name="source_trigger"><option value="Out of stock">Out of stock</option><option value="Low Stock Alert">Low stock</option><option value="Replacement">Replacement</option></select></div>
                   <div class="col-12"><label class="form-label fw-semibold" for="purchaseEstimate">Estimated total <span class="text-muted fw-normal">(optional)</span></label><div class="input-group"><span class="input-group-text">₱</span><input type="number" class="form-control" id="purchaseEstimate" name="estimated_cost" step="0.01" min="0" max="9999999999.99" placeholder="0.00"></div></div>
                 </div>
               </div>
@@ -837,6 +876,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
         syncDisposal();
         $('assetCustodianSelect').value = currentUserId in custodianIds ? String(currentUserId) : '';
         $('assetApproverSelect').value = '';
+        $('assetDeliverySelect').value = '';
       };
       $('addAssetButton').addEventListener('click', reset);
       document.querySelectorAll('.edit-asset-button').forEach((button) => {
@@ -861,6 +901,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
           syncDisposal();
           $('assetCustodianSelect').value = d.custodianId;
           $('assetApproverSelect').value = d.approverId;
+          $('assetDeliverySelect').value = d.deliveryId;
         });
       });
 
@@ -1068,7 +1109,7 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
       document.getElementById('purchaseItemName').textContent = name;
       document.getElementById('purchaseItemValue').value = 'inventory:' + name;
       document.getElementById('purchaseQty').value = 1;
-      document.getElementById('purchaseReason').value = 'Manual';
+      document.getElementById('purchaseReason').value = 'Out of stock';
       document.getElementById('purchaseEstimate').value = '';
     });
   </script>

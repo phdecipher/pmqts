@@ -18,6 +18,14 @@ CREATE TABLE IF NOT EXISTS `tbl_users` (
   KEY `idx_users_active` (`is_active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `tbl_user_profile_pictures` (
+  `user_id` INT UNSIGNED NOT NULL,
+  `mime_type` VARCHAR(20) NOT NULL,
+  `image_data` MEDIUMBLOB NOT NULL,
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `fk_profile_picture_user` FOREIGN KEY (`user_id`) REFERENCES `tbl_users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `tbl_locations` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `department` VARCHAR(100) NOT NULL,
@@ -42,6 +50,7 @@ CREATE TABLE IF NOT EXISTS `tbl_inventory` (
   `location_id` INT UNSIGNED NULL,
   `custodian_id` INT UNSIGNED NULL,
   `approver_id` INT UNSIGNED NULL,
+  `delivery_personnel_id` INT UNSIGNED NULL,
   `status` VARCHAR(30) NOT NULL DEFAULT 'Active',
   `disposal_method` VARCHAR(30) NULL,
   `disposal_date` DATE NULL,
@@ -60,6 +69,9 @@ CREATE TABLE IF NOT EXISTS `tbl_inventory` (
     ON UPDATE CASCADE ON DELETE SET NULL,
   CONSTRAINT `fk_inventory_approver`
     FOREIGN KEY (`approver_id`) REFERENCES `tbl_users` (`id`)
+    ON UPDATE CASCADE ON DELETE SET NULL,
+  CONSTRAINT `fk_inventory_delivery_personnel`
+    FOREIGN KEY (`delivery_personnel_id`) REFERENCES `tbl_users` (`id`)
     ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -168,11 +180,14 @@ CREATE TABLE IF NOT EXISTS `tbl_requisition_items` (
   `quantity` INT UNSIGNED NOT NULL DEFAULT 1,
   `origin_location` VARCHAR(255) NULL,
   `origin_location_id` INT UNSIGNED NULL,
+  `fulfilled_at` DATETIME NULL,
+  `fulfilled_by` INT UNSIGNED NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_requisition_item` (`requisition_id`, `inventory_id`),
   KEY `idx_requisition_items_inventory` (`inventory_id`),
   CONSTRAINT `fk_requisition_items_requisition` FOREIGN KEY (`requisition_id`) REFERENCES `tbl_requisitions` (`id`) ON UPDATE CASCADE ON DELETE CASCADE,
-  CONSTRAINT `fk_requisition_items_inventory` FOREIGN KEY (`inventory_id`) REFERENCES `tbl_inventory` (`id`) ON UPDATE CASCADE ON DELETE CASCADE
+  CONSTRAINT `fk_requisition_items_inventory` FOREIGN KEY (`inventory_id`) REFERENCES `tbl_inventory` (`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+  CONSTRAINT `fk_requisition_items_fulfiller` FOREIGN KEY (`fulfilled_by`) REFERENCES `tbl_users` (`id`) ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `tbl_requisition_reports` (

@@ -4,24 +4,24 @@ require_login();
 require_access('requisitions');
 require_once __DIR__ . '/../config/db.php';
 
+if (!has_role('property_custodian')) {
+  http_response_code(404);
+  exit('Job order not found.');
+}
+
 $id = (int) filter_var($_GET['id'] ?? 0, FILTER_VALIDATE_INT);
-$statement = $conn->prepare("SELECT r.*, u.full_name AS requester, a.full_name AS approver, p.full_name AS custodian, f.full_name AS fulfiller,
-  EXISTS (SELECT 1 FROM tbl_requisition_lines l WHERE l.requisition_id = r.id AND " . LINE_APPROVER_SQL . ") AS approver_ok
+$statement = $conn->prepare("SELECT r.*, u.full_name AS requester, a.full_name AS approver, p.full_name AS custodian, f.full_name AS fulfiller
   FROM tbl_requisitions r
   INNER JOIN tbl_users u ON u.id = r.requester_id
   LEFT JOIN tbl_users a ON a.id = r.reviewed_by
   LEFT JOIN tbl_users p ON p.id = r.processed_by
   LEFT JOIN tbl_users f ON f.id = r.fulfilled_by
   WHERE r.id = ? AND r.job_order_number IS NOT NULL AND r.status IN ('Ready for Fulfillment', 'Fulfilled', 'Returned')");
-$userId = (int) $_SESSION['user_id'];
-$statement->bind_param('ii', $userId, $id);
+$statement->bind_param('i', $id);
 $statement->execute();
 $req = $statement->get_result()->fetch_assoc();
 
-$mayView = $req && (has_role('property_custodian', 'maintenance_personnel')
-  || (int) $req['requester_id'] === $userId
-  || (has_role('approver', 'department_head') && (int) $req['approver_ok'] === 1));
-if (!$mayView) {
+if (!$req) {
   http_response_code(404);
   exit('Job order not found.');
 }
@@ -201,7 +201,7 @@ $signature = static function (?string $name, ?string $signedAt, string $role, bo
         <?php endif; ?>
         <div class="signatures">
           <?= $signature($req['custodian'], $req['processed_at'], 'Property custodian') ?>
-          <?= $signature($req['fulfiller'], $req['fulfilled_at'], 'Maintenance personnel') ?>
+          <?= $signature($req['fulfiller'], $req['fulfilled_at'], 'Delivery personnel') ?>
           <?= $signature($req['requester'], null, 'Received by (requester)', false) ?>
         </div>
       </section>

@@ -41,8 +41,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       } else {
         throw new InvalidArgumentException('Select an inventory item or choose to enter a new item.');
       }
-      $sourceInput = $_POST['source_trigger'] ?? 'Manual';
+      $sourceInput = $_POST['source_trigger'] ?? 'Out of stock';
       $source = is_string($sourceInput) ? $sourceInput : '';
+      if ($source === 'Manual') {
+        $source = 'Out of stock';
+      }
       $quantityInput = $_POST['quantity'] ?? '1';
       $quantity = filter_var($quantityInput, FILTER_VALIDATE_INT);
       $costValue = $_POST['estimated_cost'] ?? '';
@@ -55,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       if ($quantity === false || $quantity < 1 || $quantity > 1000000) {
         throw new InvalidArgumentException('Enter a whole-number quantity between 1 and 1,000,000.');
       }
-      if (!in_array($source, ['Manual', 'Low Stock Alert'], true)) {
+      if (!in_array($source, ['Out of stock', 'Low Stock Alert', 'Replacement'], true)) {
         throw new InvalidArgumentException('Choose a valid reason for the request.');
       }
       if (!is_string($costValue) || !preg_match('/^\d{1,10}(?:\.\d{1,2})?$/D', $cost)) {
@@ -158,7 +161,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'item_selection' => is_string($_POST['item_selection'] ?? null) ? $_POST['item_selection'] : '',
         'custom_item_name' => is_string($_POST['custom_item_name'] ?? null) ? $_POST['custom_item_name'] : '',
         'quantity' => is_string($_POST['quantity'] ?? null) ? $_POST['quantity'] : '1',
-        'source_trigger' => is_string($_POST['source_trigger'] ?? null) ? $_POST['source_trigger'] : 'Manual',
+        'source_trigger' => ($_POST['source_trigger'] ?? '') === 'Manual'
+          ? 'Out of stock'
+          : (is_string($_POST['source_trigger'] ?? null) ? $_POST['source_trigger'] : 'Out of stock'),
         'estimated_cost' => is_string($_POST['estimated_cost'] ?? null) ? $_POST['estimated_cost'] : '',
       ];
     } else {
@@ -257,7 +262,7 @@ $csrfToken = csrf_token();
           <div class="procurement-info-icon" aria-hidden="true"><i class="bi bi-shop-window"></i></div>
           <div>
             <h2>Find and compare suppliers</h2>
-            <p>Open a request to review suppliers or search for new ones.</p>
+            <p>Search from a purchase request.</p>
             <p class="procurement-disclosure"><i class="bi bi-info-circle" aria-hidden="true"></i>Search sends the item and quantity to Google and may incur API charges. Saved findings are shared by item and must be verified.</p>
           </div>
         </div>
@@ -266,7 +271,7 @@ $csrfToken = csrf_token();
         <div class="card-body">
           <div class="procurement-section-heading">
             <div class="procurement-section-icon" aria-hidden="true"><i class="bi bi-clipboard2-check"></i></div>
-            <div><h2>Purchase requests <span class="procurement-count"><?= count($requests) ?></span></h2><p>Review requests and compare supplier offers.</p></div>
+            <div><h2>Purchase requests <span class="procurement-count"><?= count($requests) ?></span></h2></div>
           </div>
           <p class="procurement-estimate-note"><i class="bi bi-info-circle" aria-hidden="true"></i>When available, estimates use the average saved peso price × quantity unless an offer is selected. Stored estimates are unchanged.</p>
           <?php if ($supplierEstimateError !== null): ?><div class="alert alert-warning" role="alert"><?= h($supplierEstimateError) ?></div><?php endif; ?>
@@ -301,7 +306,7 @@ $csrfToken = csrf_token();
                       <td><?php echo htmlspecialchars($row['item_name']); ?><?php if ((int) $row['quantity'] > 1): ?> <span class="text-muted">× <?= (int) $row['quantity'] ?></span><?php endif; ?></td>
                       <td>
                         <span class="procurement-source">
-                          <?php echo htmlspecialchars($row['source_trigger']); ?>
+                          <?php echo h($row['source_trigger'] === 'Manual' ? 'Out of stock' : $row['source_trigger']); ?>
                         </span>
                       </td>
                       <td class="procurement-cost">
@@ -369,20 +374,19 @@ $csrfToken = csrf_token();
             <div class="modal-header">
               <div class="new-request-heading">
                 <span class="new-request-heading-icon" aria-hidden="true"><i class="bi bi-clipboard2-plus"></i></span>
-                <div><h2 class="modal-title h5" id="newRequestTitle">New purchase request</h2><p>Tell us what you need.</p></div>
+                <div><h2 class="modal-title h5" id="newRequestTitle">New purchase request</h2></div>
               </div>
               <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
               <?php if ($requestFormError): ?><div class="alert alert-danger" role="alert"><?= h($requestFormError) ?></div><?php endif; ?>
               <div class="new-request-panel">
-                <h3 class="new-request-panel-title"><i class="bi bi-box-seam" aria-hidden="true"></i> Request details</h3>
                 <div class="mb-3">
-                  <label class="form-label fw-semibold" for="purchaseItem">What do you need?</label>
+                  <label class="form-label fw-semibold" for="purchaseItem">Item</label>
                   <div class="purchase-item-search" id="purchaseItemSearch" hidden>
                     <div class="purchase-item-control">
                       <i class="bi bi-search" aria-hidden="true"></i>
-                      <input type="text" id="purchaseItemFilter" class="form-control" placeholder="Search or select an item" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="purchaseItemOptions" aria-required="true">
+                      <input type="text" id="purchaseItemFilter" class="form-control" placeholder="Search or select an item" autocomplete="off" role="combobox" aria-label="Item" aria-autocomplete="list" aria-expanded="false" aria-controls="purchaseItemOptions" aria-required="true">
                       <button type="button" class="purchase-item-toggle" aria-label="Show item options" aria-controls="purchaseItemOptions" aria-expanded="false" tabindex="-1"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
                     </div>
                     <div class="purchase-item-options" id="purchaseItemOptions" role="listbox" aria-label="Item options" hidden></div>
@@ -417,8 +421,9 @@ $csrfToken = csrf_token();
                   <div class="col-sm-7">
                     <label class="form-label fw-semibold" for="purchaseSource">Reason for request</label>
                     <select id="purchaseSource" name="source_trigger" class="form-select">
-                      <option value="Manual" <?= ($requestFormValues['source_trigger'] ?? 'Manual') === 'Manual' ? 'selected' : '' ?>>Manual request</option>
+                      <option value="Out of stock" <?= ($requestFormValues['source_trigger'] ?? 'Out of stock') === 'Out of stock' ? 'selected' : '' ?>>Out of stock</option>
                       <option value="Low Stock Alert" <?= ($requestFormValues['source_trigger'] ?? '') === 'Low Stock Alert' ? 'selected' : '' ?>>Low stock</option>
+                      <option value="Replacement" <?= ($requestFormValues['source_trigger'] ?? '') === 'Replacement' ? 'selected' : '' ?>>Replacement</option>
                     </select>
                   </div>
                 </div>
@@ -428,9 +433,9 @@ $csrfToken = csrf_token();
                 <h3 class="new-request-panel-title"><i class="bi bi-wallet2" aria-hidden="true"></i> Budget</h3>
                 <label class="form-label fw-semibold" for="purchaseCost">Estimated total cost <span class="text-muted fw-normal">(optional)</span></label>
                 <div class="input-group"><span class="input-group-text">₱</span><input type="number" id="purchaseCost" step="0.01" min="0" max="9999999999.99" name="estimated_cost" class="form-control" placeholder="0.00" aria-describedby="purchaseCostHelp" value="<?= h($requestFormValues['estimated_cost'] ?? '') ?>"></div>
-                <div class="form-text" id="purchaseCostHelp">Total for the full quantity. Blank is recorded as ₱0.00; selecting an offer updates the total.</div>
+                <div class="form-text" id="purchaseCostHelp">Blank = ₱0.00; a selected offer updates the estimate.</div>
               </div>
-              <div class="new-request-reminder"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Compare suppliers before approval. Approving adds the quantity to inventory immediately.</span></div>
+              <div class="new-request-reminder"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Approval adds items to inventory immediately.</span></div>
             </div>
             <div class="modal-footer">
               <button type="button" class="btn new-request-cancel" data-bs-dismiss="modal">Cancel</button>

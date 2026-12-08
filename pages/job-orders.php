@@ -7,8 +7,9 @@ require_once __DIR__ . '/../config/db.php';
 $flash = take_flash();
 $csrfToken = csrf_token();
 $userId = (int) $_SESSION['user_id'];
+$isTeacher = current_role() === 'teacher';
 
-$tab = in_array($_GET['tab'] ?? '', ['return', 'done'], true) ? $_GET['tab'] : 'todo';
+$tab = $isTeacher ? 'return' : (in_array($_GET['tab'] ?? '', ['return', 'done'], true) ? $_GET['tab'] : 'todo');
 $sql = "SELECT r.id, r.req_number, r.job_order_number, r.use_location, r.purpose, r.status, r.borrow_from, r.borrow_until,
     r.processed_at, r.fulfilled_at, r.returned_at, rb.full_name AS returner, u.full_name AS requester, pr.full_name AS processor, fu.full_name AS fulfiller, r.fulfilled_by,
     (SELECT GROUP_CONCAT(CONCAT(l.item_name, '|', l.quantity) ORDER BY l.id SEPARATOR '||') FROM tbl_requisition_lines l WHERE l.requisition_id = r.id AND l.approval_status = 'Approved') AS items,
@@ -19,22 +20,27 @@ $sql = "SELECT r.id, r.req_number, r.job_order_number, r.use_location, r.purpose
   LEFT JOIN tbl_users pr ON pr.id = r.processed_by
   LEFT JOIN tbl_users fu ON fu.id = r.fulfilled_by
   LEFT JOIN tbl_users rb ON rb.id = r.returned_by
-  WHERE r.status = ? AND r.job_order_number IS NOT NULL
+  WHERE " . ($isTeacher ? "(r.status = ? OR (r.status = 'Ready for Fulfillment' AND EXISTS (SELECT 1 FROM tbl_requisition_items delivered WHERE delivered.requisition_id = r.id AND delivered.fulfilled_at IS NOT NULL)))" : 'r.status = ?') . " AND r.job_order_number IS NOT NULL" . ($isTeacher ? ' AND r.requester_id = ?' : '') . "
   ORDER BY " . ($tab === 'done' ? 'r.returned_at DESC, r.id DESC' : ($tab === 'return' ? 'r.fulfilled_at DESC' : 'COALESCE(r.processed_at, r.created_at) DESC, r.id DESC'));
 $wanted = ['todo' => 'Ready for Fulfillment', 'return' => 'Fulfilled', 'done' => 'Returned'][$tab];
 $statement = $conn->prepare($sql);
-$statement->bind_param('s', $wanted);
+if ($isTeacher) {
+  $statement->bind_param('si', $wanted, $userId);
+} else {
+  $statement->bind_param('s', $wanted);
+}
 $statement->execute();
 $orders = $statement->get_result()->fetch_all(MYSQLI_ASSOC);
 
 $returnLines = [];
 if ($orders) {
   $ids = implode(',', array_map('intval', array_column($orders, 'id')));
-  $lineResult = $conn->query("SELECT ri.requisition_id, ri.inventory_id, rp.report_type, rp.quantity AS rep_qty, rp.disposal_method AS rep_method, i.asset_name, i.asset_tag, i.is_countable, ri.quantity, i.location AS current_location,
+  $lineResult = $conn->query("SELECT ri.requisition_id, ri.inventory_id, ri.fulfilled_at, i.delivery_personnel_id, dp.full_name AS delivery_personnel, rp.report_type, rp.quantity AS rep_qty, rp.disposal_method AS rep_method, i.asset_name, i.asset_tag, i.is_countable, ri.quantity, i.location AS current_location,
       COALESCE(NULLIF(ri.origin_location, ''), IF(i.is_countable = 1, i.location, NULL)) AS origin
     FROM tbl_requisition_items ri INNER JOIN tbl_inventory i ON i.id = ri.inventory_id
+    LEFT JOIN tbl_users dp ON dp.id = i.delivery_personnel_id
     LEFT JOIN tbl_requisition_reports rp ON rp.requisition_id = ri.requisition_id AND rp.inventory_id = ri.inventory_id
-    WHERE ri.requisition_id IN ($ids) ORDER BY i.asset_name, i.asset_tag");
+    WHERE ri.requisition_id IN ($ids)" . ($isTeacher ? ' AND ri.fulfilled_at IS NOT NULL' : '') . " ORDER BY i.asset_name, i.asset_tag");
   foreach ($lineResult->fetch_all(MYSQLI_ASSOC) as $line) {
     $returnLines[(int) $line['requisition_id']][] = $line;
   }
@@ -59,7 +65,7 @@ $fmt = static fn($value, $format) => $value ? date($format, strtotime((string) $
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,500,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <style>
     .jo-item[hidden] { display: none !important; }
@@ -112,14 +118,18 @@ include __DIR__ . '/../includes/navbar.php';
       <?php endif; ?>
 
       <section class="section">
+        <?php if ($isTeacher): ?>
+          <p class="text-muted">Report repairs for delivered items.</p>
+        <?php else: ?>
         <ul class="nav nav-pills mb-3 gap-2">
           <li class="nav-item"><a class="nav-link <?= $tab === 'todo' ? 'active' : 'bg-white border' ?>" href="pages/job-orders.php"><i class="bi bi-hourglass-split me-1"></i>To fulfill <span class="badge bg-light text-dark ms-1"><?= $todoCount ?></span></a></li>
           <li class="nav-item"><a class="nav-link <?= $tab === 'return' ? 'active' : 'bg-white border' ?>" href="pages/job-orders.php?tab=return"><i class="bi bi-box-arrow-in-left me-1"></i>To return <span class="badge bg-light text-dark ms-1"><?= $returnCount ?></span></a></li>
           <li class="nav-item"><a class="nav-link <?= $tab === 'done' ? 'active' : 'bg-white border' ?>" href="pages/job-orders.php?tab=done"><i class="bi bi-check-circle me-1"></i>Returned <span class="badge bg-light text-dark ms-1"><?= $doneCount ?></span></a></li>
         </ul>
+        <?php endif; ?>
 
         <?php if (!$orders): ?>
-          <div class="card"><div class="card-body text-center text-muted py-5"><i class="bi bi-file-earmark-text d-block fs-1 mb-2"></i><?= ['todo' => 'No job orders are waiting to be fulfilled.', 'return' => 'Nothing is out on loan right now.', 'done' => 'No returned job orders yet.'][$tab] ?></div></div>
+          <div class="card"><div class="card-body text-center text-muted py-5"><i class="bi bi-file-earmark-text d-block fs-1 mb-2"></i><?= $isTeacher ? 'You have no fulfilled requisitions with equipment available for repair reporting.' : ['todo' => 'No job orders are waiting to be fulfilled.', 'return' => 'Nothing is out on loan right now.', 'done' => 'No returned job orders yet.'][$tab] ?></div></div>
         <?php else: ?>
           <div class="input-group mb-3 jo-search">
             <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
@@ -132,6 +142,7 @@ include __DIR__ . '/../includes/navbar.php';
                 $items = array_filter(array_map(static fn($pair) => explode('|', $pair, 2), $order['items'] ? explode('||', $order['items']) : []));
                 $ended = $order['borrow_until'] && $order['borrow_until'] <= $now;
                 $overdue = $tab !== 'done' && $ended;
+                $partiallyDelivered = $order['status'] === 'Ready for Fulfillment' && ($isTeacher || count(array_filter($returnLines[(int) $order['id']] ?? [], static fn($line) => $line['fulfilled_at'] !== null)) > 0);
               ?>
               <div class="col-12 col-xl-6 jo-item">
                 <div class="card jo-card <?= $tab !== 'todo' ? 'done' : '' ?> h-100 mb-0">
@@ -141,7 +152,7 @@ include __DIR__ . '/../includes/navbar.php';
                         <div class="jo-num fs-5"><i class="bi bi-file-earmark-text me-1"></i><?= h($order['job_order_number']) ?></div>
                         <div class="small text-muted"><?= h($order['req_number']) ?> · requested by <strong class="text-body"><?= h($order['requester']) ?></strong></div>
                       </div>
-                      <span class="badge rounded-pill <?= ['todo' => 'bg-success', 'return' => 'bg-warning text-dark', 'done' => 'bg-secondary'][$tab] ?>"><?= ['todo' => 'Ready', 'return' => $ended ? 'Due for return' : 'On loan', 'done' => 'Returned'][$tab] ?></span>
+                      <span class="badge rounded-pill <?= ['todo' => 'bg-success', 'return' => 'bg-warning text-dark', 'done' => 'bg-secondary'][$tab] ?>"><?= $partiallyDelivered ? 'Partially delivered' : ['todo' => 'Ready', 'return' => $ended ? 'Due for return' : 'On loan', 'done' => 'Returned'][$tab] ?></span>
                     </div>
 
                     <?php if (!empty($returnLines[(int) $order['id']])): ?>
@@ -153,14 +164,37 @@ include __DIR__ . '/../includes/navbar.php';
                             <div class="jo-ret-main">
                               <div class="fw-semibold text-truncate"><i class="bi bi-box-seam text-primary me-1"></i><?= h($line['asset_name']) ?><?php if ((int) $line['is_countable'] === 1): ?> <span class="jo-qty">×<?= (int) $line['quantity'] ?></span><?php endif; ?></div>
                               <div class="small font-monospace text-muted"><?= h($line['asset_tag']) ?></div>
+                              <?php if ($tab === 'todo'): ?><div class="small text-muted">Delivery: <?= h($line['delivery_personnel'] ?: 'Unassigned') ?></div><?php endif; ?>
                             </div>
-                            <?php $itemLocation = $tab === 'todo' ? $line['current_location'] : $line['origin']; ?>
+                            <?php $itemLocation = $tab === 'todo' && !$line['fulfilled_at'] ? $line['current_location'] : $line['origin']; ?>
                             <div class="jo-ret-to <?= $itemLocation ? '' : 'missing' ?>"><i class="bi bi-arrow-right-short"></i><?= $itemLocation ? '<strong>' . h($itemLocation) . '</strong>' : ($tab === 'todo' ? 'Pickup location not recorded' : 'Original location not recorded') ?></div>                            <?php if ($tab !== 'todo'): ?>
                               <div class="jo-ret-act">
                                 <?php if ($line['report_type']): ?>
                                   <span class="badge rounded-pill <?= $line['report_type'] === 'Repair' ? 'bg-warning text-dark' : 'bg-danger' ?>"><i class="bi <?= $line['report_type'] === 'Repair' ? 'bi-wrench' : 'bi-trash3' ?> me-1"></i><?= $line['report_type'] === 'Repair' ? 'Needs repair' : 'For disposal' . ($line['rep_method'] ? ' · ' . h($line['rep_method']) : '') ?><?= (int) $line['is_countable'] === 1 ? ' ×' . (int) $line['rep_qty'] : '' ?></span>
                                 <?php elseif ($tab === 'return'): ?>
                                   <button type="button" class="btn btn-outline-danger btn-sm jo-report" data-req="<?= (int) $order['id'] ?>" data-inv="<?= (int) $line['inventory_id'] ?>" data-name="<?= h($line['asset_name']) ?>" data-tag="<?= h($line['asset_tag']) ?>" data-countable="<?= (int) $line['is_countable'] ?>" data-max="<?= (int) $line['quantity'] ?>"><i class="bi bi-exclamation-triangle me-1"></i>Report</button>
+                                <?php endif; ?>
+                              </div>
+                            <?php else: ?>
+                              <div class="jo-ret-act">
+                                <?php if ($line['fulfilled_at']): ?>
+                                  <?php if ($line['report_type']): ?>
+                                    <span class="badge bg-warning text-dark"><?= $line['report_type'] === 'Repair' ? 'Needs repair' : 'For disposal' ?></span>
+                                  <?php else: ?>
+                                    <span class="badge bg-success">Delivered</span>
+                                    <button type="button" class="btn btn-outline-danger btn-sm jo-report" data-req="<?= (int) $order['id'] ?>" data-inv="<?= (int) $line['inventory_id'] ?>" data-name="<?= h($line['asset_name']) ?>" data-tag="<?= h($line['asset_tag']) ?>" data-countable="<?= (int) $line['is_countable'] ?>" data-max="<?= (int) $line['quantity'] ?>"><i class="bi bi-exclamation-triangle me-1"></i>Report</button>
+                                  <?php endif; ?>
+                                <?php elseif (can_deliver_asset($line['delivery_personnel_id'] === null ? null : (int) $line['delivery_personnel_id'], $userId)): ?>
+                                  <form method="post" action="pages/requisitions.php" class="confirm-form" data-icon="bi-check2-circle text-success" data-title="Confirm item delivery?" data-message="Confirm that <?= h($line['asset_name']) ?> (<?= h($line['asset_tag']) ?>) was delivered for <?= h($order['req_number']) ?>." data-confirm="Confirm delivery" data-style="btn-success">
+                                    <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
+                                    <input type="hidden" name="id" value="<?= (int) $order['id'] ?>">
+                                    <input type="hidden" name="inventory_id" value="<?= (int) $line['inventory_id'] ?>">
+                                    <input type="hidden" name="return" value="job-orders">
+                                    <input type="hidden" name="tab" value="todo">
+                                    <button class="btn btn-success btn-sm" name="action" value="fulfill"><i class="bi bi-check2-circle me-1"></i>Confirm delivery</button>
+                                  </form>
+                                <?php else: ?>
+                                  <span class="badge bg-light text-dark border">Awaiting delivery</span>
                                 <?php endif; ?>
                               </div>
                             <?php endif; ?>
@@ -183,7 +217,7 @@ include __DIR__ . '/../includes/navbar.php';
                       <div class="col-sm-6">
                         <div class="jo-loc h-100">
                           <?php if ($tab !== 'todo'): ?>
-                            <div class="text-muted fw-bold" style="font-size:.65rem;letter-spacing:.05em"><i class="bi bi-geo-alt-fill text-primary me-1"></i><?= $tab === 'done' ? 'USED AT' : 'CURRENTLY AT' ?></div>
+                            <div class="text-muted fw-bold" style="font-size:.65rem;letter-spacing:.05em"><i class="bi bi-geo-alt-fill text-primary me-1"></i><?= $tab === 'done' ? 'USED AT' : 'DESTINATION' ?></div>
                             <div class="fw-semibold"><?= h($order['use_location']) ?></div>
                           <?php else: ?>
                             <div class="text-muted fw-bold" style="font-size:.65rem;letter-spacing:.05em"><i class="bi bi-geo-alt-fill text-primary me-1"></i>DELIVER TO</div>
@@ -211,16 +245,12 @@ include __DIR__ . '/../includes/navbar.php';
 
                     <?php if ($tab === 'done' && $order['returned_at']): ?><div class="small text-muted mb-3"><i class="bi bi-box-arrow-in-left text-info"></i> Returned by <strong class="text-body"><?= h($order['returner'] ?? '—') ?></strong> · <?= h($fmt($order['returned_at'], 'M j, Y, g:i A')) ?></div><?php endif; ?>
 
+                    <?php if (has_role('property_custodian') || ($tab === 'return' && !$isTeacher)): ?>
                     <div class="d-flex gap-2 mt-auto pt-3 border-top justify-content-end flex-wrap">
+                      <?php if (has_role('property_custodian')): ?>
                       <a class="btn btn-outline-primary" target="_blank" href="pages/job-order.php?id=<?= (int) $order['id'] ?>"><i class="bi bi-printer me-1"></i>View / print job order</a>
-                      <?php if ($tab === 'todo'): ?>
-                        <form method="post" action="pages/requisitions.php" class="confirm-form" data-icon="bi-check2-circle text-success" data-title="Confirm fulfillment?" data-message="Confirm that <?= h($order['req_number']) ?> was fulfilled and delivered to <?= h($order['use_location']) ?>." data-confirm="Yes, it's fulfilled" data-style="btn-success">
-                          <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
-                          <input type="hidden" name="id" value="<?= (int) $order['id'] ?>">
-                          <input type="hidden" name="return" value="job-orders"><input type="hidden" name="tab" value="<?= h($tab) ?>">
-                          <button class="btn btn-success" name="action" value="fulfill"><i class="bi bi-check2-circle me-1"></i>Confirm fulfilled</button>
-                        </form>
-                      <?php elseif ($tab === 'return'): ?>
+                      <?php endif; ?>
+                      <?php if ($tab === 'return' && !$isTeacher): ?>
                         <?php if ($ended): ?>
                         <form method="post" action="pages/requisitions.php" class="confirm-form" data-icon="bi-box-arrow-in-left text-info" data-title="Have the assets been returned?" data-message="Only confirm if you have physically returned the assets of <?= h($order['req_number']) ?> to their original location. Stock records will be updated." data-confirm="Yes, I returned them" data-style="btn-info">
                           <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
@@ -233,6 +263,7 @@ include __DIR__ . '/../includes/navbar.php';
                         <?php endif; ?>
                       <?php endif; ?>
                     </div>
+                    <?php endif; ?>
                   </div>
                 </div>
               </div>
@@ -242,19 +273,19 @@ include __DIR__ . '/../includes/navbar.php';
         <?php endif; ?>
       </section>
 
-      <?php if ($tab === 'return'): ?>
+      <?php if ($tab !== 'done'): ?>
       <div class="modal fade" id="reportModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
           <div class="modal-content">
-            <form method="post" action="pages/requisitions.php">
+            <form method="post" action="pages/requisitions.php" id="reportForm">
               <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
               <input type="hidden" name="action" value="report">
               <input type="hidden" name="return" value="job-orders">
-              <input type="hidden" name="tab" value="return">
+              <input type="hidden" name="tab" value="<?= h($tab) ?>">
               <input type="hidden" name="id" id="reportReq">
               <input type="hidden" name="inventory_id" id="reportInv">
               <div class="modal-header">
-                <h5 class="modal-title"><i class="bi bi-exclamation-triangle text-danger me-2"></i>Report damaged asset</h5>
+                <h5 class="modal-title"><i class="bi bi-exclamation-triangle text-danger me-2"></i><?= $isTeacher ? 'Request an asset repair' : 'Report damaged asset' ?></h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
               </div>
               <div class="modal-body">
@@ -262,10 +293,15 @@ include __DIR__ . '/../includes/navbar.php';
                 <div class="mb-3">
                   <label class="form-label">What did you find?</label>
                   <div class="d-grid gap-2">
+                    <?php if ($isTeacher): ?>
+                    <input type="hidden" name="report_type" value="Repair">
+                    <div class="alert alert-warning mb-0"><i class="bi bi-wrench me-1"></i>Repair requests are sent to the property custodian.</div>
+                    <?php else: ?>
                     <input type="radio" class="btn-check" name="report_type" id="repTypeRepair" value="Repair" required>
-                    <label class="btn btn-outline-warning text-start" for="repTypeRepair"><i class="bi bi-wrench me-2"></i><strong>Damaged — needs repair</strong><div class="small text-muted">Goes to Maintenance as pulled out.</div></label>
+                    <label class="btn btn-outline-warning text-start" for="repTypeRepair"><i class="bi bi-wrench me-2"></i><strong>Damaged — needs repair</strong></label>
                     <input type="radio" class="btn-check" name="report_type" id="repTypeDisposal" value="Disposal">
-                    <label class="btn btn-outline-danger text-start" for="repTypeDisposal"><i class="bi bi-trash3 me-2"></i><strong>Beyond repair — for disposal</strong><div class="small text-muted">Goes to the Disposal records.</div></label>
+                    <label class="btn btn-outline-danger text-start" for="repTypeDisposal"><i class="bi bi-trash3 me-2"></i><strong>Beyond repair — for disposal</strong></label>
+                    <?php endif; ?>
                   </div>
                 </div>
                 <div class="mb-3" id="reportMethodWrap" hidden>
@@ -287,7 +323,7 @@ include __DIR__ . '/../includes/navbar.php';
               </div>
               <div class="modal-footer">
                 <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Cancel</button>
-                <button type="submit" class="btn btn-danger">Submit report</button>
+                <button type="submit" class="btn btn-danger"><?= $isTeacher ? 'Submit repair request' : 'Submit report' ?></button>
               </div>
             </form>
           </div>
@@ -341,7 +377,8 @@ include __DIR__ . '/../includes/navbar.php';
         const qtyWrap = document.getElementById('reportQtyWrap');
         const qty = document.getElementById('reportQty');
         const syncType = () => {
-          const disposal = document.getElementById('repTypeDisposal').checked;
+          const disposalOption = document.getElementById('repTypeDisposal');
+          const disposal = disposalOption ? disposalOption.checked : false;
           methodWrap.hidden = !disposal;
           method.required = disposal;
         };
@@ -361,6 +398,11 @@ include __DIR__ . '/../includes/navbar.php';
             syncType();
             reportModal.show();
           });
+        });
+        reportEl.querySelector('form').addEventListener('submit', (e) => {
+          if (!window.confirm(<?= json_encode($isTeacher ? 'Send this repair request to the property custodian?' : 'Submit this damage report?') ?>)) {
+            e.preventDefault();
+          }
         });
       }      const confirmModal = new bootstrap.Modal(document.getElementById('confirmModal'));
       let pending = null;

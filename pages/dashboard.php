@@ -49,24 +49,29 @@
   } elseif ($role === 'property_custodian') {
     $cards = $inventoryCards();
     $cards[] = ['To Process', req_count($conn, "r.status = 'Pending Custodian' AND $assignedCustodian", 'i', [$userId]), 'bi-clipboard-check', 'info', $reqLink . '?status=Pending%20Custodian'];
-    $cards[] = ['To Fulfill', req_count($conn, "r.status = 'Ready for Fulfillment' AND r.processed_by = ?", 'i', [$userId]), 'bi-box-seam', 'success', $reqLink . '?status=Ready%20for%20Fulfillment'];
+    $unassignedDelivery = "EXISTS (SELECT 1 FROM tbl_requisition_items ri INNER JOIN tbl_inventory i ON i.id = ri.inventory_id WHERE ri.requisition_id = r.id AND ri.fulfilled_at IS NULL AND i.delivery_personnel_id IS NULL)";
+    $cards[] = ['Unassigned Deliveries', req_count($conn, "r.status = 'Ready for Fulfillment' AND $unassignedDelivery"), 'bi-box-seam', 'success', 'pages/job-orders.php'];
     $panels = ['requisitions', 'maintenance'];
     $reqTitle = 'Requisitions Needing Your Action';
     $statement = $conn->prepare("SELECT r.req_number, r.status, r.created_at, r.borrow_from, r.borrow_until, u.full_name AS requester, $summary AS items FROM tbl_requisitions r INNER JOIN tbl_users u ON u.id = r.requester_id
-      WHERE (r.status = 'Pending Custodian' AND $assignedCustodian) OR (r.status = 'Ready for Fulfillment' AND r.processed_by = ?) ORDER BY r.id DESC LIMIT 5");
-    $statement->bind_param('ii', $userId, $userId);
+      WHERE (r.status = 'Pending Custodian' AND $assignedCustodian) OR (r.status = 'Ready for Fulfillment' AND $unassignedDelivery) ORDER BY r.id DESC LIMIT 5");
+    $statement->bind_param('i', $userId);
     $statement->execute();
     $reqRows = $statement->get_result();
-  } elseif ($role === 'maintenance_personnel') {
+  } elseif (in_array($role, ['maintenance_personnel', 'edp_personnel'], true)) {
     $cards = [
       ['Maintenance Due', scalar($conn, "SELECT COUNT(*) FROM tbl_maintenance WHERE $dueSql"), 'bi-tools', 'warning', 'pages/maintenance.php?filter=due'],
       ['Overdue', scalar($conn, "SELECT COUNT(*) FROM tbl_maintenance WHERE status = 'Scheduled' AND due_date < CURDATE()"), 'bi-exclamation-triangle', 'danger', 'pages/maintenance.php?filter=overdue'],
       ['Pulled Out for Repair', scalar($conn, "SELECT COUNT(*) FROM tbl_maintenance WHERE status = 'Pulled Out'"), 'bi-wrench-adjustable', 'info', 'pages/maintenance.php?filter=pulled'],
-      ['Job Orders Ready', req_count($conn, "r.status = 'Ready for Fulfillment'"), 'bi-file-earmark-text', 'success', $reqLink . '?status=Ready%20for%20Fulfillment'],
+      ['Assigned Items', scalar($conn, 'SELECT COUNT(*) FROM tbl_inventory WHERE delivery_personnel_id = ?', 'i', [$userId]), 'bi-person-workspace', 'primary', 'pages/assigned-assets.php'],
+      ['My Deliveries Ready', req_count($conn, "r.status = 'Ready for Fulfillment' AND EXISTS (SELECT 1 FROM tbl_requisition_items ri INNER JOIN tbl_inventory i ON i.id = ri.inventory_id WHERE ri.requisition_id = r.id AND ri.fulfilled_at IS NULL AND i.delivery_personnel_id = ?)", 'i', [$userId]), 'bi-file-earmark-text', 'success', 'pages/job-orders.php'],
     ];
     $panels = ['requisitions', 'maintenance'];
-    $reqTitle = 'Job Orders Ready';
-    $reqRows = $conn->query("SELECT r.req_number, r.status, r.created_at, r.borrow_from, r.borrow_until, u.full_name AS requester, $summary AS items FROM tbl_requisitions r INNER JOIN tbl_users u ON u.id = r.requester_id WHERE r.status = 'Ready for Fulfillment' ORDER BY r.id DESC LIMIT 5");
+    $reqTitle = 'My Deliveries Ready';
+    $statement = $conn->prepare("SELECT r.req_number, r.status, r.created_at, r.borrow_from, r.borrow_until, u.full_name AS requester, $summary AS items FROM tbl_requisitions r INNER JOIN tbl_users u ON u.id = r.requester_id WHERE r.status = 'Ready for Fulfillment' AND EXISTS (SELECT 1 FROM tbl_requisition_items ri INNER JOIN tbl_inventory i ON i.id = ri.inventory_id WHERE ri.requisition_id = r.id AND ri.fulfilled_at IS NULL AND i.delivery_personnel_id = ?) ORDER BY r.id DESC LIMIT 5");
+    $statement->bind_param('i', $userId);
+    $statement->execute();
+    $reqRows = $statement->get_result();
   } elseif ($role === 'approver' || $role === 'department_head') {
     $mine = LINE_APPROVER_SQL;
     $pendingSql = "FROM tbl_requisition_lines l INNER JOIN tbl_requisitions r ON r.id = l.requisition_id WHERE r.status = 'Pending Approval' AND l.approval_status = 'Pending' AND $mine";
@@ -150,7 +155,7 @@
     <link href="assets/vendor/simple-datatables/style.css" rel="stylesheet">
 
     <!-- Template Main CSS File -->
-    <link href="assets/css/style.css" rel="stylesheet">
+    <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
     <link href="assets/css/responsive.css" rel="stylesheet">
     <script src="assets/js/responsive.js" defer></script>
 
@@ -277,7 +282,7 @@
                             <tr>
                               <td class="fw-bold"><?= h($pr['pr_number']) ?></td>
                               <td><?= h($pr['item_name']) ?><?php if ((int) $pr['quantity'] > 1): ?> <span class="text-muted">× <?= (int) $pr['quantity'] ?></span><?php endif; ?></td>
-                              <td><?= h($pr['source_trigger']) ?></td>
+                              <td><?= h($pr['source_trigger'] === 'Manual' ? 'Out of stock' : $pr['source_trigger']) ?></td>
                               <td><span class="badge <?= $pr['status'] === 'Approved' ? 'bg-success' : ($pr['status'] === 'Rejected' ? 'bg-danger' : 'bg-warning text-dark') ?>"><?= h($pr['status']) ?></span></td>
                             </tr>
                           <?php endwhile; ?>

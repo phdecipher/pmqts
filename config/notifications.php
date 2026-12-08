@@ -35,6 +35,58 @@ function notify_user(mysqli $conn, int $userId, string $title, string $message, 
   $linkValue = $link === '' ? null : $link;
   $statement->bind_param('issss', $userId, $icon, $title, $message, $linkValue);
   $statement->execute();
+  queue_notification_email($conn, (int) $conn->insert_id);
+}
+
+/**
+ * Emails are sent after the response, once the page's transaction has settled, so slow SMTP
+ * never holds database locks and a rolled-back notification is never emailed.
+ */
+function queue_notification_email(mysqli $conn, int $notificationId): void
+{
+  static $queue = [];
+  static $registered = false;
+  static $configurationLogged = false;
+  require_once __DIR__ . '/mailer.php';
+  if ($notificationId <= 0) {
+    return;
+  }
+  $configurationError = mail_configuration_error(mail_settings());
+  if ($configurationError !== null) {
+    if (!$configurationLogged) {
+      error_log('PMQTS notification emails not sent: ' . $configurationError);
+      $configurationLogged = true;
+    }
+    return;
+  }
+  $queue[] = $notificationId;
+  if ($registered) {
+    return;
+  }
+  $registered = true;
+  register_shutdown_function(static function () use ($conn, &$queue): void {
+    if (function_exists('fastcgi_finish_request')) {
+      fastcgi_finish_request();
+    }
+    if (session_status() === PHP_SESSION_ACTIVE) {
+      session_write_close();
+    }
+    ignore_user_abort(true);
+    set_time_limit(0);
+    try {
+      $placeholders = implode(',', array_fill(0, count($queue), '?'));
+      $statement = $conn->prepare("SELECT n.title, n.message, n.link, n.created_at, u.email, u.full_name
+        FROM tbl_notifications n INNER JOIN tbl_users u ON u.id = n.user_id
+        WHERE n.id IN ($placeholders) AND u.is_active = 1 AND u.email <> ''");
+      $statement->bind_param(str_repeat('i', count($queue)), ...$queue);
+      $statement->execute();
+      foreach ($statement->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+        send_notification_email((string) $row['email'], (string) $row['full_name'], (string) $row['title'], (string) $row['message'], (string) ($row['link'] ?? ''), (string) $row['created_at']);
+      }
+    } catch (Throwable $exception) {
+      error_log('PMQTS notification email queue failed: ' . $exception->getMessage());
+    }
+  });
 }
 
 /** @param int[] $userIds */
@@ -48,9 +100,20 @@ function notify_users(mysqli $conn, array $userIds, string $title, string $messa
 /** Notifies every active user in a role (administrators always see role-based notices too). */
 function notify_role(mysqli $conn, string $role, string $title, string $message, string $link = '', string $icon = 'bi-bell', ?int $excludeUserId = null): void
 {
-  $statement = $conn->prepare("SELECT id FROM tbl_users WHERE is_active = 1 AND (role = ? OR role = 'admin') AND id <> ?");
+  notify_roles($conn, [$role], $title, $message, $link, $icon, $excludeUserId);
+}
+
+/** Notifies active users in the listed roles, including administrators once. */
+function notify_roles(mysqli $conn, array $roles, string $title, string $message, string $link = '', string $icon = 'bi-bell', ?int $excludeUserId = null): void
+{
+  if (!$roles) {
+    return;
+  }
+  $marks = implode(',', array_fill(0, count($roles), '?'));
+  $statement = $conn->prepare("SELECT id FROM tbl_users WHERE is_active = 1 AND (role IN ($marks) OR role = 'admin') AND id <> ?");
   $exclude = $excludeUserId ?? 0;
-  $statement->bind_param('si', $role, $exclude);
+  $params = array_merge($roles, [$exclude]);
+  $statement->bind_param(str_repeat('s', count($roles)) . 'i', ...$params);
   $statement->execute();
   $ids = array_column($statement->get_result()->fetch_all(MYSQLI_ASSOC), 'id');
   notify_users($conn, $ids, $title, $message, $link, $icon);

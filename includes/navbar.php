@@ -15,6 +15,7 @@ $navItem = static function (string $href, string $icon, string $label) use ($nav
     $navItem('pages/dashboard.php', 'bi-grid', 'Dashboard');
     if (can_access('requisitions')) $navItem('pages/requisitions.php', 'bi-clipboard-check', 'Requisitions');
     if (can_access('joborders')) $navItem('pages/job-orders.php', 'bi-file-earmark-text', 'Job Orders');
+    if (can_access('assigned_assets') && in_array(current_role(), ['maintenance_personnel', 'edp_personnel'], true)) $navItem('pages/assigned-assets.php', 'bi-person-workspace', 'My Assigned Items');
     if (can_access('gatepass')) $navItem('pages/gate-security.php', 'bi-shield-check', 'Gate Pass');
     ?>
 
@@ -34,13 +35,12 @@ $navItem = static function (string $href, string $icon, string $label) use ($nav
     <li class="nav-heading">Insights</li>
     <?php
     if (can_access('procurement')) $navItem('pages/procurement.php', 'bi-cart-check', 'Procurement');
-    $navItem('assets.php', 'bi-robot', 'AI Recommendations');
-    $navItem('assets.php', 'bi-file-earmark-bar-graph', 'Reports');
+    if (can_access('reports')) $navItem('pages/reports.php', 'bi-file-earmark-bar-graph', 'Reports');
     ?>
 
     <li class="nav-heading">Account</li>
     <?php
-    $navItem('profile.php', 'bi-person', 'Profile');
+    $navItem('pages/profile.php', 'bi-person', 'Profile');
     if (can_access('users')) $navItem('pages/users.php', 'bi-people', 'User Accounts');
     $navItem('pages/logout.php', 'bi-box-arrow-right', 'Logout');
     ?>

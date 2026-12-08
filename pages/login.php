@@ -68,7 +68,7 @@ $csrfToken = csrf_token();
   <link href="assets/vendor/simple-datatables/style.css" rel="stylesheet">
 
   <!-- Template Main CSS File -->
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
 </head>
 
@@ -106,7 +106,6 @@ $csrfToken = csrf_token();
 
               <div class="pt-4 pb-2">
                 <h4 class="card-title text-center pb-0 fs-3 fw-bold">Welcome Back!</h4>
-                <p class="text-center small text-muted">Please sign in to continue</p>
               </div>
 
               <form class="row g-3 needs-validation" method="post" action="pages/login.php" novalidate>
@@ -115,10 +114,10 @@ $csrfToken = csrf_token();
                 <?php if ($loginError): ?><div class="col-12"><div class="alert alert-danger mb-0"><?= h($loginError) ?></div></div><?php endif; ?>
 
                 <div class="col-12">
-                  <label for="email" class="form-label">Email</label>
+                  <label for="email" class="form-label">Username or email</label>
                   <div class="input-group has-validation">                   
                     <input type="text" name="username" class="form-control" id="email" autocomplete="username" required>
-                    <div class="invalid-feedback">Please enter your username.</div>
+                    <div class="invalid-feedback">Enter your username or email.</div>
                   </div>
                 </div>
 

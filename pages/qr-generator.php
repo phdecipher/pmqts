@@ -29,7 +29,7 @@ $selectedId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: 0;
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <style>
     .qr-stat { display: flex; align-items: center; gap: .75rem; min-height: 76px; padding: .75rem 1rem; border: 1px solid #e3e6ea; border-radius: .5rem; background: #fff; }
@@ -162,7 +162,7 @@ $selectedId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: 0;
     <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
         <div class="modal-header border-0 pb-0">
-          <div class="d-flex align-items-center gap-3"><div class="qr-head-icon"><i class="bi bi-qr-code"></i></div><div><h5 class="modal-title mb-0">QR label</h5><div class="small text-muted">Scan to open this asset</div></div></div>
+          <div class="d-flex align-items-center gap-3"><div class="qr-head-icon"><i class="bi bi-qr-code"></i></div><div><h5 class="modal-title mb-0">QR label</h5></div></div>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
         <div class="modal-body"><div class="qr-single" id="labelHolder"></div></div>

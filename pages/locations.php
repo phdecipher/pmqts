@@ -139,7 +139,7 @@ foreach ($locations as $loc) {
   <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700|Nunito:300,400,600,700|Poppins:300,400,500,600,700" rel="stylesheet">
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
-  <link href="assets/css/style.css" rel="stylesheet">
+  <link href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>" rel="stylesheet">
   <link href="assets/css/responsive.css" rel="stylesheet">
   <script src="assets/js/responsive.js" defer></script>
   <style>
@@ -312,7 +312,6 @@ include __DIR__ . '/../includes/navbar.php';
                   <div class="loc-modal-icon"><i class="bi bi-geo-alt"></i></div>
                   <div>
                     <h5 class="modal-title mb-0">Add Location</h5>
-                    <div class="small text-muted">Department → Building → Room</div>
                   </div>
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
@@ -382,7 +381,6 @@ include __DIR__ . '/../includes/navbar.php';
                   <div class="loc-modal-icon"><i class="bi bi-pencil-square"></i></div>
                   <div>
                     <h5 class="modal-title mb-0">Edit Location</h5>
-                    <div class="small text-muted">Update the department, building or room</div>
                   </div>
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
