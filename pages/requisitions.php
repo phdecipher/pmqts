@@ -37,18 +37,21 @@ function you_badge(bool $isYou): string
   return $isYou ? ' <span class="badge bg-info text-dark">You</span>' : '';
 }
 
-// Renders a "id|name||id|name" list as names, flagging the logged-in user.
-function assigned_names(string $list, int $userId): string
+// Renders a "id|name||id|name" list as names, flagging or replacing the logged-in user.
+function assigned_names(string $list, int $userId, bool $replaceCurrentWithYou = false): string
 {
-  return implode(', ', array_map(function ($pair) use ($userId) {
+  return implode(', ', array_map(function ($pair) use ($userId, $replaceCurrentWithYou) {
     [$id, $name] = explode('|', $pair, 2);
+    if ($replaceCurrentWithYou && (int) $id === $userId) {
+      return 'You';
+    }
     return h($name) . you_badge((int) $id === $userId);
   }, explode('||', $list)));
 }
 
 function location_text(array $row): string
 {
-  return $row['department'] . ' / ' . $row['building'] . ' / Room ' . $row['room_number'];
+  return $row['department'] . ' / ' . $row['building'] . ' / ' . room_label((string) $row['room_number']);
 }
 
 function is_assigned(mysqli $conn, int $requisitionId, int $userId, string $column): bool
@@ -763,7 +766,7 @@ include __DIR__ . '/../includes/navbar.php';
                                         <div class="d-flex justify-content-between align-items-start gap-3">
                                           <div>
                                             <div class="fw-semibold"><?= h($line['item_name']) ?> <span class="text-muted fw-normal">×<?= (int) $line['quantity'] ?></span></div>
-                                            <div class="small text-muted"><i class="bi bi-person-check"></i> <?= $line['approvers'] ? assigned_names($line['approvers'], $userId) : 'Any approver' ?></div>
+                                            <div class="small text-muted"><i class="bi bi-person-check"></i> <?= $line['approvers'] ? assigned_names($line['approvers'], $userId, true) : 'Any approver' ?></div>
                                           </div>
                                         </div>
                                         <form method="post" class="d-flex gap-2 mt-2 review-line-form">
@@ -1166,7 +1169,7 @@ include __DIR__ . '/../includes/navbar.php';
           document.getElementById('reqLocationInput').classList.toggle('d-none', !!match);
           document.getElementById('reqLocationChosen').classList.toggle('d-none', !match);
           if (match) {
-            document.getElementById('reqLocRoom').textContent = 'Room ' + match.room;
+            document.getElementById('reqLocRoom').textContent = /^\d+$/.test(String(match.room).trim()) ? 'Room ' + match.room : match.room;
             document.getElementById('reqLocWhere').textContent = match.dept + ' · ' + match.building;
           }
         };
@@ -1183,7 +1186,7 @@ include __DIR__ . '/../includes/navbar.php';
             row.dataset.text = l.text;
             row.innerHTML = '<span class="rounded bg-primary-subtle text-primary d-inline-flex align-items-center justify-content-center flex-shrink-0" style="width:30px;height:30px"><i class="bi bi-door-open"></i></span>'
               + '<span class="lh-sm" style="min-width:0"><span class="d-block fw-semibold small loc-room"></span><span class="d-block text-muted loc-where" style="font-size:.72rem"></span></span>';
-            row.querySelector('.loc-room').textContent = 'Room ' + l.room;
+            row.querySelector('.loc-room').textContent = /^\d+$/.test(String(l.room).trim()) ? 'Room ' + l.room : l.room;
             row.querySelector('.loc-where').textContent = l.dept + ' · ' + l.building;
             locBox.appendChild(row);
           });

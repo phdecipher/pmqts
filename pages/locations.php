@@ -24,7 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $building = trim($_POST['building'] ?? '');
       $room = trim($_POST['room_number'] ?? '');
       if ($department === '' || mb_strlen($department) > 100 || $building === '' || mb_strlen($building) > 100 || $room === '' || mb_strlen($room) > 40) {
-        throw new InvalidArgumentException('Enter a department, building and room number.');
+        throw new InvalidArgumentException('Enter a department, building and room name or number.');
       }
       $statement = $conn->prepare('INSERT IGNORE INTO tbl_locations (department, building, room_number) VALUES (?, ?, ?)');
       $statement->bind_param('sss', $department, $building, $room);
@@ -37,7 +37,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $building = trim($_POST['building'] ?? '');
       $room = trim($_POST['room_number'] ?? '');
       if (!$id || $department === '' || mb_strlen($department) > 100 || $building === '' || mb_strlen($building) > 100 || $room === '' || mb_strlen($room) > 40) {
-        throw new InvalidArgumentException('Enter a department, building and room number.');
+        throw new InvalidArgumentException('Enter a department, building and room name or number.');
       }
       $conn->begin_transaction();
       try {
@@ -45,7 +45,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $statement->bind_param('sssi', $department, $building, $room, $id);
         $statement->execute();
         // Keep the text copies of the location on assets and requisitions in step with the rename.
-        $label = mb_substr($department . ' / ' . $building . ' / Room ' . $room, 0, 150);
+        $label = mb_substr($department . ' / ' . $building . ' / ' . room_label($room), 0, 150);
         foreach (['tbl_inventory' => 'location', 'tbl_requisitions' => 'use_location'] as $table => $column) {
           $statement = $conn->prepare("UPDATE $table SET $column = ? WHERE location_id = ?");
           $statement->bind_param('si', $label, $id);
@@ -55,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       } catch (mysqli_sql_exception $exception) {
         $conn->rollback();
         if ($exception->getCode() === 1062) {
-          throw new InvalidArgumentException('Another location already has that department, building and room number.');
+          throw new InvalidArgumentException('Another location already has that department, building and room name or number.');
         }
         throw $exception;
       }
@@ -124,7 +124,7 @@ foreach ($storedRows as $asset) {
 $roomSummaries = [];
 foreach ($locations as $loc) {
   $content = $roomContents[(int) $loc['id']] ?? [];
-  $roomSummaries[(int) $loc['id']] = ['title' => $loc['department'] . ' / ' . $loc['building'] . ' / Room ' . $loc['room_number'], 'stored' => $content['stored'] ?? [], 'borrowed' => $content['borrowed'] ?? []];
+  $roomSummaries[(int) $loc['id']] = ['title' => $loc['department'] . ' / ' . $loc['building'] . ' / ' . room_label((string) $loc['room_number']), 'stored' => $content['stored'] ?? [], 'borrowed' => $content['borrowed'] ?? []];
 }
 ?>
 <!DOCTYPE html>
@@ -275,15 +275,16 @@ include __DIR__ . '/../includes/navbar.php';
                 <?php foreach ($rooms as $room):
                   $assetCount = (int) $room['asset_count'];
                   $search = strtolower($dept . ' ' . $building . ' ' . $room['room_number']);
+                  $roomLabel = room_label((string) $room['room_number']);
                 ?>
                   <div class="loc-row" data-search="<?= h($search) ?>">
                     <?php $summary = $roomSummaries[(int) $room['id']]; $storedCount = count($summary['stored']); $loanCount = count($summary['borrowed']); ?>
-                    <div class="loc-rname" title="Room <?= h($room['room_number']) ?>">Room <?= h($room['room_number']) ?><small><?= $storedCount ?> stored<?= $loanCount ? ' · ' . $loanCount . ' borrowed' : '' ?></small></div>
-                    <button type="button" class="loc-ibtn view-contents" title="View items" aria-label="View items in Room <?= h($room['room_number']) ?>" data-id="<?= (int) $room['id'] ?>" data-bs-toggle="modal" data-bs-target="#contentsModal"><i class="bi bi-box-seam"></i></button>
+                    <div class="loc-rname" title="<?= h($roomLabel) ?>"><?= h($roomLabel) ?><small><?= $storedCount ?> stored<?= $loanCount ? ' · ' . $loanCount . ' borrowed' : '' ?></small></div>
+                    <button type="button" class="loc-ibtn view-contents" title="View items" aria-label="View items in <?= h($roomLabel) ?>" data-id="<?= (int) $room['id'] ?>" data-bs-toggle="modal" data-bs-target="#contentsModal"><i class="bi bi-box-seam"></i></button>
                     <?php if ($isAdmin): ?>
                       <div class="loc-actions">
                         <button type="button" class="loc-ibtn edit-location" title="Edit" data-id="<?= (int) $room['id'] ?>" data-department="<?= h($room['department']) ?>" data-building="<?= h($room['building']) ?>" data-room="<?= h($room['room_number']) ?>" data-bs-toggle="modal" data-bs-target="#editLocationModal"><i class="bi bi-pencil"></i></button>
-                        <form method="post" class="d-inline confirm-form" data-icon="bi-trash" data-title="Delete this location?" data-message="Room <?= h($room['room_number']) ?> in <?= h($building) ?> will be removed." data-confirm="Delete" data-style="danger">
+                        <form method="post" class="d-inline confirm-form" data-icon="bi-trash" data-title="Delete this location?" data-message="<?= h($roomLabel) ?> in <?= h($building) ?> will be removed." data-confirm="Delete" data-style="danger">
                           <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
                           <input type="hidden" name="action" value="delete_location">
                           <input type="hidden" name="id" value="<?= (int) $room['id'] ?>">
@@ -334,10 +335,10 @@ include __DIR__ . '/../includes/navbar.php';
                   <input class="form-control mt-2 d-none" id="building" name="building" maxlength="100" placeholder="Type the new building name" autocomplete="off">
                 </div>
                 <div class="loc-field mb-3">
-                  <label class="form-label" for="room"><span class="loc-step">3</span>Room number</label>
+                  <label class="form-label" for="room"><span class="loc-step">3</span>Room name or number</label>
                   <div class="input-group">
                     <span class="input-group-text"><i class="bi bi-door-closed"></i></span>
-                    <input class="form-control" id="room" name="room_number" maxlength="40" placeholder="e.g. 101" autocomplete="off" required>
+                    <input class="form-control" id="room" name="room_number" maxlength="40" placeholder="e.g. 101 or Auditorium" autocomplete="off" required>
                   </div>
                 </div>
                 <div class="loc-preview" aria-live="polite">
@@ -395,7 +396,7 @@ include __DIR__ . '/../includes/navbar.php';
                   <div class="input-group"><span class="input-group-text"><i class="bi bi-building"></i></span><input class="form-control" id="editLocBuilding" name="building" maxlength="100" list="buildingList" autocomplete="off" required></div>
                 </div>
                 <div class="loc-field mb-3">
-                  <label class="form-label" for="editLocRoom"><span class="loc-step">3</span>Room number</label>
+                  <label class="form-label" for="editLocRoom"><span class="loc-step">3</span>Room name or number</label>
                   <div class="input-group"><span class="input-group-text"><i class="bi bi-door-closed"></i></span><input class="form-control" id="editLocRoom" name="room_number" maxlength="40" autocomplete="off" required></div>
                 </div>
                 <div class="loc-preview" aria-live="polite">
@@ -541,7 +542,8 @@ include __DIR__ . '/../includes/navbar.php';
     const editFields = ['editLocDepartment', 'editLocBuilding', 'editLocRoom'].map((id) => document.getElementById(id));
     const updateEditPreview = () => {
       const [d, b, r] = editFields.map((el) => el.value.trim());
-      document.getElementById('editLocPreview').textContent = [d || 'Department', b || 'Building', r ? 'Room ' + r : 'Room'].join(' / ');
+      const roomLabel = r ? (/^\d+$/.test(r) ? 'Room ' + r : r) : 'Room';
+      document.getElementById('editLocPreview').textContent = [d || 'Department', b || 'Building', roomLabel].join(' / ');
     };
     editFields.forEach((el) => el.addEventListener('input', updateEditPreview));
     document.querySelectorAll('.edit-location').forEach((button) => {
@@ -605,7 +607,9 @@ include __DIR__ . '/../includes/navbar.php';
       const room = document.getElementById('room');
       const preview = document.getElementById('locPreview');
       const updatePreview = () => {
-        const parts = [department.value.trim(), building.value.trim(), room.value.trim() ? 'Room ' + room.value.trim() : ''];
+        const roomValue = room.value.trim();
+        const roomLabel = roomValue ? (/^\d+$/.test(roomValue) ? 'Room ' + roomValue : roomValue) : '';
+        const parts = [department.value.trim(), building.value.trim(), roomLabel];
         preview.textContent = '';
         parts.forEach((part, index) => {
           if (index) preview.append(' / ');

@@ -20,6 +20,12 @@ function h($value): string
     return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function room_label(string $room): string
+{
+    $room = trim($room);
+    return ctype_digit($room) ? 'Room ' . $room : $room;
+}
+
 function csrf_token(): string
 {
     if (empty($_SESSION['csrf_token'])) {

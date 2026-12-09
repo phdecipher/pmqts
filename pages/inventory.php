@@ -15,7 +15,7 @@ const DISPOSAL_METHODS = ['Donation', 'Scrap', 'Thrown Away'];
 
 function location_label(array $row): string
 {
-  return $row['department'] . ' / ' . $row['building'] . ' / Room ' . $row['room_number'];
+  return $row['department'] . ' / ' . $row['building'] . ' / ' . room_label((string) $row['room_number']);
 }
 
 // Makes sure an asset marked Under Maintenance has an open record on the Maintenance page.
@@ -841,7 +841,9 @@ $currentUser = (string) ($_SESSION['full_name'] ?? '');
         const first = new Option(department ? 'Select building / room' : 'Select department first', '');
         select.add(first);
         locations.filter((l) => l.department === department).forEach((l) => {
-          select.add(new Option(`${l.building} — Room ${l.room_number}`, l.id, false, String(l.id) === String(selectedId)));
+          const room = String(l.room_number).trim();
+          const roomLabel = /^\d+$/.test(room) ? `Room ${room}` : room;
+          select.add(new Option(`${l.building} — ${roomLabel}`, l.id, false, String(l.id) === String(selectedId)));
         });
       };
       const syncDisposal = () => $('disposalGroup').classList.toggle('d-none', $('assetStatus').value !== 'Retired');
